@@ -60,4 +60,49 @@ struct DeadZoneTests {
         let n = DeadZoneShape.normalize(rect, in: screen)
         #expect(DeadZoneShape(kind: .rectangle, normalizedRect: n).rect(in: screen) == rect)
     }
+
+    // MARK: Shield windows
+
+    private let screenBounds = CGRect(x: 0, y: 0, width: 1024, height: 1366)
+
+    private func area(_ rects: [CGRect]) -> CGFloat { rects.reduce(0) { $0 + $1.width * $1.height } }
+
+    @Test func aRectangleNeedsOneWindowOfExactlyItsSize() {
+        let zone = CGRect(x: 100, y: 200, width: 150, height: 80)
+        #expect(ShieldLayout.pieces(covering: [CGPath(rect: zone, transform: nil)], within: screenBounds) == [zone])
+    }
+
+    @Test func zonesInOppositeCornersDontCoverTheScreenBetween() {
+        let paths = [CGPath(ellipseIn: CGRect(x: 10, y: 10, width: 60, height: 60), transform: nil),
+                     CGPath(ellipseIn: CGRect(x: 950, y: 1290, width: 60, height: 60), transform: nil)]
+        let pieces = ShieldLayout.pieces(covering: paths, within: screenBounds)
+        #expect(area(pieces) < 2 * 100 * 100, "about the zones' own size, not the space between them")
+        #expect(!pieces.contains { $0.contains(CGPoint(x: 512, y: 683)) }, "the middle of the screen stays live")
+    }
+
+    @Test func aDiagonalCrackIsCoveredByStripsNotItsBoundingBox() throws {
+        // A thin band along the diagonal, as traced around a long crack.
+        let band = DeadZoneShape.polygon([CGPoint(x: 0, y: 30), CGPoint(x: 30, y: 0), CGPoint(x: 1024, y: 1336),
+                                          CGPoint(x: 994, y: 1366)])
+        let pieces = ShieldLayout.pieces(covering: [band], within: screenBounds)
+        #expect(pieces.count <= 48)
+        for (i, a) in pieces.enumerated() {
+            for b in pieces[(i + 1)...] where a.intersects(b) {
+                #expect(a.intersection(b).isEmpty, "strips meet without overlapping (overlaps tint twice)")
+            }
+        }
+        #expect(area(pieces) < area([screenBounds]) * 0.3, "\(Int(area(pieces) / area([screenBounds]) * 100))% of the screen")
+        // Every point of the zone is still inside some window, so it's still blocked.
+        for t in stride(from: 0.02, to: 0.98, by: 0.01) {
+            let point = CGPoint(x: 15 + (1009 - 15) * t, y: 15 + (1351 - 15) * t)
+            #expect(band.contains(point))
+            #expect(pieces.contains { $0.contains(point) }, "\(point) is covered")
+        }
+    }
+
+    @Test func zonesOutsideTheSceneGetNoWindow() {
+        let narrow = CGRect(x: 0, y: 0, width: 320, height: 1366) // a Split View slice
+        let zone = CGPath(rect: CGRect(x: 600, y: 100, width: 100, height: 100), transform: nil)
+        #expect(ShieldLayout.pieces(covering: [zone], within: narrow).isEmpty)
+    }
 }

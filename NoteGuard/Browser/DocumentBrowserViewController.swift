@@ -5,6 +5,9 @@ import UniformTypeIdentifiers
 /// Documents are opened and saved *in place*, wherever they live (iCloud Drive, On My iPad, Dropbox…).
 final class DocumentBrowserViewController: UIDocumentBrowserViewController, UIDocumentBrowserViewControllerDelegate {
     private var didOfferZoneSetup = false
+    /// A document is being read; further requests wait in `pendingURL` (latest wins).
+    private var isOpening = false
+    private var pendingURL: URL?
 
     init() {
         super.init(forOpening: [.pdf])
@@ -28,10 +31,11 @@ final class DocumentBrowserViewController: UIDocumentBrowserViewController, UIDo
         super.viewDidAppear(animated)
         // First launch on this device: ask once whether any of the screen needs masking. Only a
         // "yes" opens the editor; after that it lives in the shield menu.
+        // Not over a document that's opening (e.g. launched with "Open in"): the question would
+        // block it. It's only marked as asked once answered, so it comes back next time.
         let store = DeadZoneStore.shared
-        if !didOfferZoneSetup, !store.hasShownSetup, store.shapes.isEmpty {
+        if !didOfferZoneSetup, !store.hasShownSetup, store.shapes.isEmpty, !isOpening, presentedViewController == nil {
             didOfferZoneSetup = true
-            store.hasShownSetup = true
             ZoneEditorPresenter.askOnFirstLaunch(from: self)
         }
     }
@@ -39,6 +43,17 @@ final class DocumentBrowserViewController: UIDocumentBrowserViewController, UIDo
     // MARK: Opening
 
     func openDocument(at url: URL) {
+        guard !isOpening else {
+            pendingURL = url
+            return
+        }
+        // One notebook per file: two copies open at once would each save over the other's changes.
+        if let existing = NotebookViewController.openNotebook(for: url) {
+            if existing.presentingViewController !== self, let session = existing.view.window?.windowScene?.session {
+                UIApplication.shared.requestSceneSessionActivation(session, userActivity: nil, options: nil)
+            }
+            return
+        }
         if let presented = presentedViewController {
             if let open = presented as? NotebookViewController {
                 open.close { [weak self] in self?.openDocument(at: url) }
@@ -51,11 +66,21 @@ final class DocumentBrowserViewController: UIDocumentBrowserViewController, UIDo
             return
         }
 
+        isOpening = true
         let accessing = url.startAccessingSecurityScopedResource()
         let document = NoteDocument(fileURL: url)
         Task { [weak self] in
             let success = await document.open()
             guard let self else { return }
+            isOpening = false
+            if let next = pendingURL {
+                // Something else was asked for while this one was loading: open that instead.
+                pendingURL = nil
+                _ = await document.close()
+                if accessing { url.stopAccessingSecurityScopedResource() }
+                openDocument(at: next)
+                return
+            }
             guard success else {
                 if accessing { url.stopAccessingSecurityScopedResource() }
                 showError("Couldn't open “\(url.lastPathComponent)”. It may not be a valid PDF.")

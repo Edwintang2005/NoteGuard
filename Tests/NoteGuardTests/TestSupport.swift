@@ -77,3 +77,35 @@ func darkPixelCount(size: CGSize, _ draw: (CGContext) -> Void) -> Int {
         pixels[i] < 60 && pixels[i + 1] < 60 && pixels[i + 2] < 60
     }.count
 }
+
+/// A one-page, 200 × 200 PDF written by hand, with `annotations` (dictionary source, without the
+/// `<< >>`) attached to the page as objects 5, 6, …, and any `extra` objects after them.
+func handmadePDF(annotations: [String], extra: [String] = []) -> Data {
+    let content = "0.9 g 0 0 200 200 re f"
+    let annotRefs = annotations.indices.map { "\($0 + 5) 0 R" }.joined(separator: " ")
+    var objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >> /Contents 4 0 R /Annots [\(annotRefs)] >>",
+        "<< /Length \(content.utf8.count) >>\nstream\n\(content)\nendstream",
+    ]
+    objects += annotations.map { "<< \($0) >>" }
+    objects += extra
+    var file = "%PDF-1.5\n"
+    var offsets: [Int] = []
+    for (index, object) in objects.enumerated() {
+        offsets.append(file.utf8.count)
+        file += "\(index + 1) 0 obj\n\(object)\nendobj\n"
+    }
+    let xref = file.utf8.count
+    file += "xref\n0 \(objects.count + 1)\n0000000000 65535 f \n"
+    for offset in offsets { file += String(format: "%010ld 00000 n \n", offset) }
+    file += "trailer\n<< /Size \(objects.count + 1) /Root 1 0 R >>\nstartxref\n\(xref)\n%%EOF\n"
+    return Data(file.utf8)
+}
+
+func temporaryPDF(_ data: Data) throws -> URL {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).pdf")
+    try data.write(to: url)
+    return url
+}

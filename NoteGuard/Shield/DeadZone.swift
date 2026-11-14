@@ -128,7 +128,25 @@ final class DeadZoneStore: ObservableObject {
         set { UserDefaults.standard.set(newValue, forKey: setupKey) }
     }
 
-    init() { load() }
+    init() {
+        load()
+        applySettingsOverride()
+        // The Settings app's "Turn Off Touch Shield" switch is the way out if a zone ever covers
+        // the controls needed to turn the shield off. It's read whenever NoteGuard comes back.
+        settingsObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.applySettingsOverride() }
+        }
+    }
+
+    private static let settingsTurnOffKey = "shield.turnOffFromSettings"
+    private var settingsObserver: NSObjectProtocol?
+
+    private func applySettingsOverride() {
+        guard UserDefaults.standard.bool(forKey: Self.settingsTurnOffKey) else { return }
+        UserDefaults.standard.set(false, forKey: Self.settingsTurnOffKey)
+        isEnabled = false
+    }
 
     func blocks(fixedPoint: CGPoint, screenSize: CGSize) -> Bool {
         guard isEnabled, !isEditing else { return false }

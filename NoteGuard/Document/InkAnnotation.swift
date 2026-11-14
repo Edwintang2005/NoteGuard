@@ -54,7 +54,30 @@ nonisolated final class InkAnnotation: PDFAnnotation {
 
     static func drawing(from annotation: PDFAnnotation) -> PKDrawing? {
         let value = annotation.value(forAnnotationKey: dataKey) ?? annotation.value(forAnnotationKey: legacyDataKey)
-        guard let encoded = value as? String, let data = Data(base64Encoded: encoded) else { return nil }
+        guard let encoded = value as? String else { return nil }
+        return drawing(fromBase64: Data(encoded.utf8))
+    }
+
+    /// The same, for an annotation read straight from the file (see `IncrementalSaver`).
+    static func drawing(from dictionary: PDFDictionary) -> PKDrawing? {
+        guard case let .string(bytes)? = dictionary[keyName] ?? dictionary[legacyKeyName] else { return nil }
+        return drawing(fromBase64: Data(bytes))
+    }
+
+    private static func drawing(fromBase64 encoded: Data) -> PKDrawing? {
+        guard let data = Data(base64Encoded: encoded) else { return nil }
         return try? PKDrawing(data: data)
     }
+
+    /// Whether the annotation is (or claims to be) NoteGuard ink, readable or not.
+    static func carriesInk(_ annotation: PDFAnnotation) -> Bool {
+        annotation.value(forAnnotationKey: dataKey) != nil || annotation.value(forAnnotationKey: legacyDataKey) != nil
+    }
+
+    static func carriesInk(_ dictionary: PDFDictionary) -> Bool {
+        dictionary[keyName] != nil || dictionary[legacyKeyName] != nil
+    }
+
+    private static let keyName = "NoteGuardInk"
+    private static let legacyKeyName = "NoteShieldInk"
 }
