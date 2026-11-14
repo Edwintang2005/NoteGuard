@@ -33,6 +33,8 @@ final class NoteDocument: UIDocument {
     /// The file as it was opened, for saving by incremental update (see `IncrementalSaver`). nil
     /// when the file can't be updated that way, in which case PDFKit rewrites it.
     private var baseline: IncrementalSaver.Baseline?
+    /// Pages whose ink changed since opening; only these get their ink written again on save.
+    private(set) var editedInk = Set<ObjectIdentifier>()
     /// Bookmarks were added or removed since opening, so the outline must be written out.
     private(set) var outlineChanged = false
 
@@ -42,6 +44,11 @@ final class NoteDocument: UIDocument {
     var onBookmarksChanged: (() -> Void)?
     /// After a text box or image on `page` is added, removed or edited.
     var onAnnotationsChanged: ((PDFPage) -> Void)?
+    /// After the file was read again because it changed elsewhere (iCloud brought a newer version,
+    /// another app edited it). `pdf` and `drawings` are new objects by then, so anything holding
+    /// on to the old pages must let go of them.
+    var onReloaded: (() -> Void)?
+    private var hasLoaded = false
 
     // MARK: Loading and saving
 
@@ -74,14 +81,30 @@ final class NoteDocument: UIDocument {
         pdf = document
         self.drawings = drawings
         baseline = IncrementalSaver.Baseline(bytes: [UInt8](data), pdf: document)
+        if baseline == nil {
+            Logger(subsystem: "NoteGuard", category: "Save").notice("\(self.fileURL.lastPathComponent, privacy: .public) can't be updated in place (encrypted or unreadable structure); saves will rewrite it")
+        }
+        editedInk = []
         outlineChanged = false
+        if hasLoaded {
+            // UIDocument loads on the main thread; the check is for the rule, not expected to fail.
+            dispatchPrecondition(condition: .onQueue(.main))
+            nonisolated(unsafe) let document = self
+            MainActor.assumeIsolated {
+                // Undo steps refer to the old pages; they can't apply to the new ones.
+                document.undoManager.removeAllActions()
+                document.onReloaded?()
+            }
+        }
+        hasLoaded = true
     }
 
     override func contents(forType typeName: String) throws -> Any {
         // Preferred: append NoteGuard's changes to the original bytes, which PDFKit's rewrite would
         // otherwise damage (it drops layers and bakes in its own rendering on iOS).
         if let baseline {
-            var saver = IncrementalSaver(baseline: baseline, pdf: pdf, drawings: drawings, outlineChanged: outlineChanged)
+            var saver = IncrementalSaver(baseline: baseline, pdf: pdf, drawings: drawings,
+                                         editedInk: editedInk, outlineChanged: outlineChanged)
             do {
                 return try saver.data()
             } catch {
@@ -114,6 +137,7 @@ final class NoteDocument: UIDocument {
 
     func setDrawing(_ drawing: PKDrawing, for page: PDFPage) {
         drawings[ObjectIdentifier(page)] = drawing
+        editedInk.insert(ObjectIdentifier(page))
         updateChangeCount(.done)
     }
 }
@@ -356,7 +380,7 @@ enum TextBox {
         return annotation
     }
 
-    static func isTextBox(_ annotation: PDFAnnotation) -> Bool {
+    nonisolated static func isTextBox(_ annotation: PDFAnnotation) -> Bool {
         let type = annotation.type ?? ""
         return type == "FreeText" || type == PDFAnnotationSubtype.freeText.rawValue
     }

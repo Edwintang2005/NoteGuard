@@ -99,6 +99,161 @@ struct IncrementalSaveTests {
         _ = await reopened.close()
     }
 
+    /// A page's ink worth of strokes, so its share of the file is easy to see.
+    private func scribble(rows: Int = 30) -> PKDrawing {
+        PKDrawing(strokes: (0..<rows).map { row in
+            makeStroke((0..<40).map { CGPoint(x: 40 + Double($0) * 12, y: 60 + Double(row) * 22 + Double($0 % 3)) })
+        })
+    }
+
+    @Test func aLaterSessionOnlyRewritesTheInkItChanged() async throws {
+        let url = try makeNotebook()
+        let document = try await open(url)
+        for index in 1...3 {
+            document.insert(try #require(PageSource.builtIn(.lined).makePage(size: PageTemplate.a4)), at: index)
+        }
+        for index in 0..<4 { document.setDrawing(scribble(), for: try #require(document.pdf.page(at: index))) }
+        await save(document)
+        _ = await document.close()
+        let afterFirst = try Data(contentsOf: url)
+
+        // A new session: one more stroke on one page.
+        let second = try await open(url)
+        let page = try #require(second.pdf.page(at: 2))
+        var drawing = try #require(second.drawings[ObjectIdentifier(page)])
+        drawing.strokes.append(line)
+        second.setDrawing(drawing, for: page)
+        await save(second)
+        _ = await second.close()
+        let afterSecond = try Data(contentsOf: url)
+
+        #expect(afterSecond.starts(with: afterFirst), "the first session's update stays as it was")
+        let appended = String(decoding: afterSecond.suffix(from: afterFirst.count), as: UTF8.self)
+        let pageObjects = appended.components(separatedBy: "/Type /Page").count - 1 - (appended.components(separatedBy: "/Type /Pages").count - 1)
+        #expect(pageObjects == 1, "only the edited page is written again")
+        #expect(appended.components(separatedBy: "/NoteGuardInk").count - 1 == 1, "with only its own ink")
+
+        let third = try await open(url)
+        let counts = (0..<4).map { third.drawings[ObjectIdentifier(third.pdf.page(at: $0)!)]?.strokes.count }
+        #expect(counts == [30, 30, 31, 30])
+
+        // Opening and saving without changes leaves the file byte for byte as it was.
+        await save(third)
+        _ = await third.close()
+        #expect(try Data(contentsOf: url) == afterSecond)
+    }
+
+    @Test func inkThatCantBeReadIsKeptNotDeleted() async throws {
+        // NoteGuard ink whose stroke data won't decode (say, from a newer PencilKit), with a black
+        // square as its appearance so every viewer still shows it.
+        let square = "0 g 20 20 40 40 re f"
+        let url = try temporaryPDF(handmadePDF(
+            annotations: ["/Type /Annot /Subtype /Stamp /Rect [0 0 200 200] /NoteGuardInk (AAAA) /AP << /N 6 0 R >>"],
+            extra: ["<< /Type /XObject /Subtype /Form /BBox [0 0 200 200] /Length \(square.utf8.count) >>\nstream\n\(square)\nendstream"]))
+        let document = try await open(url)
+        let page = try #require(document.pdf.page(at: 0))
+        #expect(document.drawings[ObjectIdentifier(page)] == nil)
+        document.setDrawing(PKDrawing(strokes: [line]), for: page)
+        await save(document)
+        _ = await document.close()
+
+        let saved = try PDFFile(bytes: [UInt8](try Data(contentsOf: url)))
+        let annots = try #require(saved.resolve(saved.pages().first?.dictionary["Annots"])?.arrayValue)
+        let ink = annots.compactMap { saved.resolvedDictionary($0) }.filter(InkAnnotation.carriesInk)
+        #expect(ink.count == 2, "the unreadable ink is still there, next to the new stroke")
+        #expect(ink.contains { $0["NoteGuardInk"] == .string(Array("AAAA".utf8)) })
+    }
+
+    @Test func otherAppsTextBoxesAreKeptUntilEdited() async throws {
+        let url = try temporaryPDF(handmadePDF(annotations: [
+            "/Type /Annot /Subtype /FreeText /Rect [20 120 180 160] /Contents (From Acrobat) /DA (/Helv 12 Tf 0 g) /Q 1 /C [1 1 0] /T (Alice)",
+        ]))
+        let document = try await open(url)
+        let page = try #require(document.pdf.page(at: 0))
+        document.setDrawing(PKDrawing(strokes: [line]), for: page)
+        await save(document)
+
+        func freeTexts() throws -> [PDFDictionary] {
+            let saved = try PDFFile(bytes: [UInt8](try Data(contentsOf: url)))
+            let annots = saved.resolve(saved.pages().first?.dictionary["Annots"])?.arrayValue ?? []
+            return annots.compactMap { saved.resolvedDictionary($0) }.filter { $0["Subtype"]?.nameValue == "FreeText" }
+        }
+        var texts = try freeTexts()
+        #expect(texts.count == 1)
+        #expect(texts.first?["T"] == .string(Array("Alice".utf8)), "untouched: author, alignment and colour kept")
+        #expect(texts.first?["Q"]?.int == 1)
+
+        // Once edited in NoteGuard it's written afresh, once.
+        let box = try #require(page.annotations.first(where: TextBox.isTextBox))
+        document.setText("Edited", bounds: box.bounds, of: box, on: page)
+        await save(document)
+        _ = await document.close()
+        texts = try freeTexts()
+        #expect(texts.count == 1)
+        #expect(texts.first?["Contents"] == .string(Array("Edited".utf8)))
+    }
+
+    @Test func aFileChangedElsewhereIsReloadedAndStillSaves() async throws {
+        let url = try makeNotebook()
+        let document = try await open(url)
+        var reloads = 0
+        document.onReloaded = { reloads += 1 }
+
+        // Another device (or app) writes a two-page version of the file.
+        let otherURL = try makeNotebook(.grid)
+        let other = try await open(otherURL)
+        other.insert(try #require(PageSource.builtIn(.blank).makePage(size: PageTemplate.a4)), at: 1)
+        await save(other)
+        _ = await other.close()
+        try Data(contentsOf: otherURL).write(to: url)
+
+        let reverted = await document.revert(toContentsOf: url)
+        #expect(reverted)
+        #expect(reloads == 1)
+        #expect(document.pdf.pageCount == 2)
+        #expect(!document.undoManager.canUndo, "undo steps for the old pages are gone")
+
+        // Ink written after the reload lands on the new pages and is saved.
+        let page = try #require(document.pdf.page(at: 1))
+        document.setDrawing(PKDrawing(strokes: [line]), for: page)
+        await save(document)
+        _ = await document.close()
+        let reopened = try await open(url)
+        #expect(reopened.pdf.pageCount == 2)
+        #expect(reopened.drawings[ObjectIdentifier(try #require(reopened.pdf.page(at: 1)))]?.strokes.count == 1)
+        _ = await reopened.close()
+    }
+
+    @Test func damagedFilesAreRejectedNotCrashedOn() throws {
+        let good = [UInt8](handmadePDF(annotations: []))
+        let text = String(decoding: good, as: UTF8.self)
+        func variant(_ transform: (String) -> String) -> [UInt8] { Array(transform(text).utf8) }
+        let startxref = text.range(of: "startxref\n")!.upperBound
+        let tail = String(text[startxref...])
+        let cases: [[UInt8]] = [
+            variant { $0.replacingOccurrences(of: "startxref\n" + tail, with: "startxref\n-40\n%%EOF\n") },
+            variant { $0.replacingOccurrences(of: "startxref\n" + tail, with: "startxref\n99999999\n%%EOF\n") },
+            variant { $0.replacingOccurrences(of: "xref\n0 5", with: "xref\n0 -6") },
+            variant { $0.replacingOccurrences(of: "xref\n0 5", with: "xref\n0 99999999") },
+            variant { $0.replacingOccurrences(of: "0000000009 00000 n", with: "9999999999 00000 n") },
+            variant { $0.replacingOccurrences(of: "/Length 22", with: "/Length 4 0 R") }, // its own number
+            variant { $0.replacingOccurrences(of: "/Length 22", with: "/Length -5") },
+            variant { $0.replacingOccurrences(of: "/Resources << >>", with: "/Resources " + String(repeating: "[", count: 5000)) },
+            variant { $0.replacingOccurrences(of: "trailer\n<<", with: "trailer\n<< /Prev -3") },
+            Array(good.prefix(good.count / 2)),
+            [],
+        ]
+        for bytes in cases {
+            // Either a usable file or an error; never a trap.
+            if let file = try? PDFFile(bytes: bytes) {
+                for page in file.pages() { _ = file.resolve(page.dictionary["Contents"]) }
+                for number in 0..<10 { _ = file.decodedStream(file.object(number)) }
+            }
+        }
+        #expect(Flate.unpredict([1, 2, 3], columns: 0) == nil)
+        #expect(Flate.unpredict([1, 2, 3], columns: -4) == nil)
+    }
+
     /// A small PDF that stores its objects in an object stream and its cross references in a
     /// compressed xref stream, as LaTeX (pdfTeX, dvipdfmx) output usually does.
     private func objectStreamPDF() -> Data {

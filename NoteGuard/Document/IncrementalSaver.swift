@@ -20,26 +20,133 @@ nonisolated struct IncrementalSaver {
         let file: PDFFile
         /// Original page objects, in order.
         let pages: [PDFFile.Page]
+        /// The pages PDFKit loaded, held so the identities used as keys below stay unique.
+        let livePages: [PDFPage]
         /// Page (by identity) → its object number and generation in the original file.
         let pageNumbers: [ObjectIdentifier: (Int, Int)]
         /// The CGPDFPage behind each original page, to recognise copies made by Duplicate.
         let cgPageNumbers: [OpaquePointer: (Int, Int)]
+        /// Original page object number → what each entry of its /Annots array is.
+        let roles: [Int: [AnnotationRole]]
+        /// Original page object number → loaded text boxes and images that couldn't be paired
+        /// with an entry (see `AnnotationRole.unpaired`), with how they looked when loaded.
+        let unpaired: [Int: [(PDFAnnotation, Signature)]]
 
         init?(bytes: [UInt8], pdf: PDFDocument) {
             guard let file = try? PDFFile(bytes: bytes), !file.isEncrypted, file.rootReference != nil else { return nil }
             let pages = file.pages()
             guard pages.count == pdf.pageCount, !pages.isEmpty else { return nil }
+            var livePages: [PDFPage] = []
             var pageNumbers: [ObjectIdentifier: (Int, Int)] = [:]
             var cgPageNumbers: [OpaquePointer: (Int, Int)] = [:]
+            var roles: [Int: [AnnotationRole]] = [:]
+            var unpaired: [Int: [(PDFAnnotation, Signature)]] = [:]
             for (index, original) in pages.enumerated() {
                 guard let page = pdf.page(at: index) else { return nil }
+                livePages.append(page)
                 pageNumbers[ObjectIdentifier(page)] = (original.number, original.generation)
                 if let ref = page.pageRef { cgPageNumbers[OpaquePointer(Unmanaged.passUnretained(ref).toOpaque())] = (original.number, original.generation) }
+                let (pageRoles, pageUnpaired) = Self.classify(original, live: page, in: file)
+                roles[original.number] = pageRoles
+                if !pageUnpaired.isEmpty { unpaired[original.number] = pageUnpaired }
             }
             self.file = file
             self.pages = pages
+            self.livePages = livePages
             self.pageNumbers = pageNumbers
             self.cgPageNumbers = cgPageNumbers
+            self.roles = roles
+            self.unpaired = unpaired
+        }
+
+        /// Works out which of a page's original annotations NoteGuard loaded into the editor (and so
+        /// is responsible for writing back) and which it must leave exactly as they are.
+        private static func classify(_ original: PDFFile.Page, live: PDFPage,
+                                     in file: PDFFile) -> ([AnnotationRole], [(PDFAnnotation, Signature)]) {
+            let entries = file.resolve(original.dictionary["Annots"])?.arrayValue ?? []
+            let dicts = entries.map { file.resolvedDictionary($0) }
+            var roles = [AnnotationRole](repeating: .foreign, count: entries.count)
+            var unpaired: [(PDFAnnotation, Signature)] = []
+
+            // Ink: loading swaps each readable ink stamp for the live canvas. One that couldn't be read
+            // is still on the page as a plain stamp, and has to be kept rather than replaced.
+            let inkIndices = dicts.indices.filter { dicts[$0].map(InkAnnotation.carriesInk) ?? false }
+            if !inkIndices.isEmpty {
+                let someUnread = live.annotations.contains(where: InkAnnotation.carriesInk)
+                for i in inkIndices where !someUnread || InkAnnotation.drawing(from: dicts[i]!) != nil {
+                    roles[i] = .ink
+                }
+            }
+
+            // Text boxes (anyone's) and NoteGuard images: pair each with the annotation PDFKit loaded
+            // for it, so it's kept byte for byte until it's edited in NoteGuard.
+            func pair(original isMatch: (PDFDictionary) -> Bool, live isLive: (PDFAnnotation) -> Bool) {
+                let originals = dicts.indices.filter { roles[$0].isForeign && (dicts[$0].map(isMatch) ?? false) }
+                var lives = live.annotations.filter(isLive)
+                if originals.count == lives.count {
+                    for (i, annotation) in zip(originals, lives) { roles[i] = .managed(annotation, Signature(annotation)) }
+                    return
+                }
+                var leftover: [Int] = []
+                for i in originals {
+                    let rect = file.rect(dicts[i]?["Rect"])
+                    if let rect, let match = lives.firstIndex(where: { $0.bounds.isClose(to: rect) }) {
+                        let annotation = lives.remove(at: match)
+                        roles[i] = .managed(annotation, Signature(annotation))
+                    } else {
+                        leftover.append(i)
+                    }
+                }
+                guard !lives.isEmpty else { return } // leftovers have no live copy: leave them alone
+                for i in leftover { roles[i] = .unpaired }
+                unpaired += lives.map { ($0, Signature($0)) }
+            }
+            pair(original: { $0["Subtype"]?.nameValue == "FreeText" }, live: TextBox.isTextBox)
+            pair(original: { $0["NoteGuardImage"] != nil }, live: { $0 is ImageAnnotation })
+
+            // Pop-ups belong to their parent annotation.
+            for i in dicts.indices where dicts[i]?["Subtype"]?.nameValue == "Popup" {
+                guard let parent = dicts[i]?["Parent"]?.reference,
+                      let p = entries.firstIndex(where: { $0.reference?.0 == parent.0 }), !roles[p].isForeign else { continue }
+                roles[i] = .popup(parent: p)
+            }
+            return (roles, unpaired)
+        }
+    }
+
+    /// What an entry of an original page's /Annots array is to NoteGuard.
+    enum AnnotationRole {
+        /// Not NoteGuard's to change (links, form fields, unreadable ink): always kept as it was.
+        case foreign
+        /// NoteGuard ink that was loaded into the editor; replaced only when that page's ink changes.
+        case ink
+        /// Loaded as an editable text box or image; kept as it was until edited or deleted.
+        case managed(PDFAnnotation, Signature)
+        /// A text box or image that couldn't be paired with what PDFKit loaded. Kept unless one of
+        /// the page's unpaired live annotations changes, in which case they're all written afresh.
+        case unpaired
+        /// A pop-up that goes with the annotation at `parent`.
+        case popup(parent: Int)
+
+        var isForeign: Bool { if case .foreign = self { true } else { false } }
+    }
+
+    /// The properties of a text box or image that NoteGuard can edit.
+    struct Signature: Equatable {
+        let bounds: CGRect
+        let contents: String?
+        let fontName: String?
+        let fontSize: CGFloat?
+        let fontColor: [CGFloat]?
+        let border: CGFloat?
+
+        init(_ annotation: PDFAnnotation) {
+            bounds = annotation.bounds
+            contents = annotation.contents
+            fontName = annotation.font?.fontName
+            fontSize = annotation.font?.pointSize
+            fontColor = annotation.fontColor?.cgColor.components
+            border = annotation.border?.lineWidth
         }
     }
 
@@ -48,14 +155,19 @@ nonisolated struct IncrementalSaver {
     let baseline: Baseline
     let pdf: PDFDocument
     let drawings: [ObjectIdentifier: PKDrawing]
+    /// Pages whose ink changed since the file was opened. Other pages keep their saved ink objects,
+    /// so an edit never re-writes (or re-renders) the whole notebook's ink.
+    let editedInk: Set<ObjectIdentifier>
     let outlineChanged: Bool
 
     private var writer: UpdateWriter
 
-    init(baseline: Baseline, pdf: PDFDocument, drawings: [ObjectIdentifier: PKDrawing], outlineChanged: Bool) {
+    init(baseline: Baseline, pdf: PDFDocument, drawings: [ObjectIdentifier: PKDrawing],
+         editedInk: Set<ObjectIdentifier>, outlineChanged: Bool) {
         self.baseline = baseline
         self.pdf = pdf
         self.drawings = drawings
+        self.editedInk = editedInk
         self.outlineChanged = outlineChanged
         writer = UpdateWriter(file: baseline.file)
     }
@@ -86,12 +198,10 @@ nonisolated struct IncrementalSaver {
 
         let pagesRoot = PDFValue.reference(pagesRootNumber, pagesRootGeneration)
         for (page, number, generation, isNew) in pageRefs {
-            let original = baseline.pages.first { $0.number == number && !isNew }
-            let liveAnnotations = try ownAnnotations(on: page, pageRef: .reference(number, generation))
-            let keptAnnotations = original.map { originalForeignAnnotations(of: $0) } ?? []
-            let hadOwn = original.map { hasOwnAnnotations($0) } ?? false
-
-            if !isNew, !structureChanged, liveAnnotations.isEmpty, !hadOwn {
+            let original = isNew ? nil : baseline.pages.first { $0.number == number }
+            let (annots, annotsChanged) = try annotations(for: page, original: original, isNew: isNew,
+                                                          pageRef: .reference(number, generation))
+            if !isNew, !structureChanged, !annotsChanged {
                 continue // untouched page: keep the original object as is
             }
 
@@ -106,7 +216,6 @@ nonisolated struct IncrementalSaver {
             } else {
                 dict = try newPageDictionary(for: page, parent: pagesRoot)
             }
-            let annots = keptAnnotations + liveAnnotations
             dict["Annots"] = annots.isEmpty ? nil : .array(annots)
             writer.set(number, generation: generation, .dictionary(dict))
         }
@@ -132,54 +241,70 @@ nonisolated struct IncrementalSaver {
 
     // MARK: Annotations
 
-    private static let inkKeys = ["NoteGuardInk", "NoteShieldInk"]
+    /// The page's annotation list: original entries that are still valid, kept by reference, then
+    /// fresh objects for whatever NoteGuard added or changed. Also says whether it differs from the
+    /// original list.
+    private mutating func annotations(for page: PDFPage, original: PDFFile.Page?, isNew: Bool,
+                                      pageRef: PDFValue) throws -> ([PDFValue], Bool) {
+        let live = page.annotations
+        let liveIDs = Set(live.map(ObjectIdentifier.init))
+        func intact(_ annotation: PDFAnnotation, _ signature: Signature) -> Bool {
+            liveIDs.contains(ObjectIdentifier(annotation)) && Signature(annotation) == signature
+        }
+        let inkChanged = isNew || editedInk.contains(ObjectIdentifier(page))
+        var annots: [PDFValue] = []
+        var changed = false
+        var keptLive = Set<ObjectIdentifier>()
 
-    private func isOwn(_ dict: PDFDictionary) -> Bool {
-        Self.inkKeys.contains { dict[$0] != nil } || dict["NoteGuardImage"] != nil
-            || dict["Subtype"]?.nameValue == "FreeText"
-    }
+        if let original {
+            let entries = baseline.file.resolve(original.dictionary["Annots"])?.arrayValue ?? []
+            let roles = baseline.roles[original.number] ?? []
+            let unpaired = baseline.unpaired[original.number] ?? []
+            let unpairedIntact = unpaired.allSatisfy { intact($0.0, $0.1) }
+            if unpairedIntact { keptLive.formUnion(unpaired.map { ObjectIdentifier($0.0) }) }
 
-    /// Original annotation references NoteGuard doesn't manage (links, form fields, other apps'
-    /// markup), kept exactly as they were.
-    private func originalForeignAnnotations(of page: PDFFile.Page) -> [PDFValue] {
-        (baseline.file.resolve(page.dictionary["Annots"])?.arrayValue ?? []).filter { value in
-            guard let dict = baseline.file.resolvedDictionary(value) else { return true }
-            if isOwn(dict) { return false }
-            // Popups attached to a text box go with it.
-            if dict["Subtype"]?.nameValue == "Popup", let parent = baseline.file.resolvedDictionary(dict["Parent"]), isOwn(parent) {
-                return false
+            var keep = [Bool](repeating: true, count: entries.count)
+            for (i, role) in roles.enumerated() where i < entries.count {
+                switch role {
+                case .foreign, .popup: break
+                case .ink: keep[i] = !inkChanged
+                case .unpaired: keep[i] = unpairedIntact
+                case let .managed(annotation, signature):
+                    keep[i] = intact(annotation, signature)
+                    if keep[i] { keptLive.insert(ObjectIdentifier(annotation)) }
+                }
             }
-            return true
+            for (i, role) in roles.enumerated() where i < entries.count {
+                if case let .popup(parent) = role { keep[i] = keep[parent] }
+            }
+            for (i, entry) in entries.enumerated() {
+                if keep[i] { annots.append(entry) } else { changed = true }
+            }
         }
-    }
 
-    private func hasOwnAnnotations(_ page: PDFFile.Page) -> Bool {
-        (baseline.file.resolve(page.dictionary["Annots"])?.arrayValue ?? []).contains { value in
-            baseline.file.resolvedDictionary(value).map(isOwn) ?? false
-        }
-    }
-
-    /// Writes NoteGuard's annotations for `page` and returns references to them.
-    private mutating func ownAnnotations(on page: PDFPage, pageRef: PDFValue) throws -> [PDFValue] {
-        var refs: [PDFValue] = []
-        for annotation in page.annotations {
+        for annotation in live where !keptLive.contains(ObjectIdentifier(annotation)) {
             if let image = annotation as? ImageAnnotation {
                 var dict = baseAnnotation(subtype: "Stamp", rect: image.bounds, pageRef: pageRef)
                 dict["NoteGuardImage"] = .string(Array(image.imageData.base64EncodedString().utf8))
                 dict["AP"] = .dictionary(PDFDictionary([("N", try appearance(of: image))]))
-                refs.append(writer.add(.dictionary(dict)))
-            } else if annotation.type == "FreeText" || annotation.type == PDFAnnotationSubtype.freeText.rawValue {
-                refs.append(writer.add(.dictionary(try textBoxDictionary(annotation, pageRef: pageRef))))
+                annots.append(writer.add(.dictionary(dict)))
+                changed = true
+            } else if TextBox.isTextBox(annotation) {
+                annots.append(writer.add(.dictionary(try textBoxDictionary(annotation, pageRef: pageRef))))
+                changed = true
             }
+            // Anything else on a live page (links, other apps' markup) is an original entry, kept above.
         }
-        if let drawing = drawings[ObjectIdentifier(page)], !drawing.strokes.isEmpty {
+
+        if inkChanged, let drawing = drawings[ObjectIdentifier(page)], !drawing.strokes.isEmpty {
             let ink = InkAnnotation(drawing: drawing, pageBounds: page.bounds(for: .cropBox))
             var dict = baseAnnotation(subtype: "Stamp", rect: ink.bounds, pageRef: pageRef)
             dict["NoteGuardInk"] = .string(Array(drawing.dataRepresentation().base64EncodedString().utf8))
             dict["AP"] = .dictionary(PDFDictionary([("N", try appearance(of: ink))]))
-            refs.append(writer.add(.dictionary(dict)))
+            annots.append(writer.add(.dictionary(dict)))
+            changed = true
         }
-        return refs
+        return (annots, changed)
     }
 
     private func baseAnnotation(subtype: String, rect: CGRect, pageRef: PDFValue) -> PDFDictionary {
@@ -444,6 +569,8 @@ nonisolated struct UpdateWriter {
     // MARK: Output
 
     func finish() -> Data {
+        // Nothing changed (or every change was undone): the file as it was opened.
+        guard !objects.isEmpty else { return Data(file.bytes) }
         var out = file.bytes
         if out.last != 0x0A { out.append(0x0A) }
         var offsets: [(Int, Int, Int)] = [] // number, generation, offset
@@ -505,5 +632,12 @@ nonisolated struct UpdateWriter {
             out += Array("\nstartxref\n\(xrefOffset)\n%%EOF\n".utf8)
         }
         return Data(out)
+    }
+}
+
+private extension CGRect {
+    /// Equal to within a point on every edge (PDFKit may round a rectangle it read).
+    nonisolated func isClose(to other: CGRect) -> Bool {
+        abs(minX - other.minX) <= 1 && abs(minY - other.minY) <= 1 && abs(maxX - other.maxX) <= 1 && abs(maxY - other.maxY) <= 1
     }
 }

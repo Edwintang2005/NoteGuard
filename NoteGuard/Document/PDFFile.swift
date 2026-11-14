@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 
 /// Read access to an existing PDF file's objects by number, enough to append an incremental
 /// update to it: the cross-reference chain (tables and streams), objects inside object streams,
@@ -22,6 +23,9 @@ nonisolated final class PDFFile {
     private(set) var size = 0
 
     private var cache: [Int: PDFValue] = [:]
+    /// Objects being read right now: a damaged file can make an object depend on itself (a stream
+    /// whose /Length is its own number, an object stream listed as inside itself).
+    private var reading = Set<Int>()
     private var objectStreams: [Int: (offsets: [Int: Int], data: [UInt8], first: Int)] = [:]
 
     init(bytes: [UInt8]) throws {
@@ -37,7 +41,9 @@ nonisolated final class PDFFile {
 
     func object(_ number: Int) -> PDFValue? {
         if let cached = cache[number] { return cached }
-        guard let location = locations[number] else { return nil }
+        guard let location = locations[number], !reading.contains(number) else { return nil }
+        reading.insert(number)
+        defer { reading.remove(number) }
         let value: PDFValue?
         switch location {
         case let .offset(offset):
@@ -64,6 +70,12 @@ nonisolated final class PDFFile {
 
     func resolvedDictionary(_ value: PDFValue?) -> PDFDictionary? { resolve(value)?.dictionary }
 
+    /// A rectangle array (`[x1 y1 x2 y2]`), normalised.
+    func rect(_ value: PDFValue?) -> CGRect? {
+        guard let numbers = resolve(value)?.arrayValue?.compactMap({ resolve($0)?.double }), numbers.count == 4 else { return nil }
+        return CGRect(x: numbers[0], y: numbers[1], width: numbers[2] - numbers[0], height: numbers[3] - numbers[1]).standardized
+    }
+
     /// A stream's decoded bytes (Flate with optional PNG predictor; other filters unsupported).
     func decodedStream(_ value: PDFValue?) -> [UInt8]? {
         guard case let .stream(dict, data)? = resolve(value) else { return nil }
@@ -81,10 +93,11 @@ nonisolated final class PDFFile {
             out = decoded
         }
         if let parms = resolvedDictionary(dict["DecodeParms"]), let predictor = resolve(parms["Predictor"])?.int, predictor >= 10 {
-            out = Flate.unpredict(out,
-                                  columns: resolve(parms["Columns"])?.int ?? 1,
-                                  colors: resolve(parms["Colors"])?.int ?? 1,
-                                  bitsPerComponent: resolve(parms["BitsPerComponent"])?.int ?? 8)
+            guard let unpredicted = Flate.unpredict(out,
+                                                    columns: resolve(parms["Columns"])?.int ?? 1,
+                                                    colors: resolve(parms["Colors"])?.int ?? 1,
+                                                    bitsPerComponent: resolve(parms["BitsPerComponent"])?.int ?? 8) else { return nil }
+            out = unpredicted
         }
         return out
     }
@@ -95,8 +108,8 @@ nonisolated final class PDFFile {
                   let count = resolve(dict["N"])?.int, let first = resolve(dict["First"])?.int else { return nil }
             var lexer = PDFLexer(bytes: data)
             var offsets: [Int: Int] = [:]
-            for _ in 0..<count {
-                guard let objectNumber = Int(lexer.word()), let offset = Int(lexer.word()) else { break }
+            for _ in 0..<max(0, min(count, data.count)) {
+                guard let objectNumber = Int(lexer.word()), let offset = Int(lexer.word()), offset >= 0 else { break }
                 offsets[objectNumber] = offset
             }
             objectStreams[stream] = (offsets, data, first)
@@ -111,13 +124,13 @@ nonisolated final class PDFFile {
     private func readCrossReferences() throws {
         guard let startxref = findLast(Array("startxref".utf8)) else { throw PDFSyntaxError.malformed("no startxref") }
         var lexer = PDFLexer(bytes: bytes, at: startxref + 9)
-        guard let offset = Int(lexer.word()), offset < bytes.count else { throw PDFSyntaxError.malformed("startxref") }
+        guard let offset = Int(lexer.word()), isOffset(offset) else { throw PDFSyntaxError.malformed("startxref") }
         lastXRefOffset = offset
 
         var visited = Set<Int>()
         var next: Int? = offset
         var first = true
-        while let position = next, !visited.contains(position), position < bytes.count {
+        while let position = next, !visited.contains(position), isOffset(position) {
             visited.insert(position)
             let (sectionTrailer, isStream) = try readSection(at: position)
             if first {
@@ -126,7 +139,7 @@ nonisolated final class PDFFile {
                 first = false
             }
             // Hybrid files: a table's trailer can point at an extra xref stream.
-            if let hybrid = sectionTrailer["XRefStm"]?.int, !visited.contains(hybrid) {
+            if let hybrid = sectionTrailer["XRefStm"]?.int, isOffset(hybrid), !visited.contains(hybrid) {
                 visited.insert(hybrid)
                 _ = try? readSection(at: hybrid)
             }
@@ -144,7 +157,9 @@ nonisolated final class PDFFile {
                 let save = lexer.index
                 let word = lexer.word()
                 if word == "trailer" { break }
-                guard let start = Int(word), let count = Int(lexer.word()) else {
+                // Each entry is 20 bytes, so a count the file can't hold is damage, not data.
+                guard let start = Int(word), let count = Int(lexer.word()), (0...10_000_000).contains(start), count >= 0,
+                      count <= (bytes.count - lexer.index) / 18 + 1 else {
                     lexer.index = save
                     throw PDFSyntaxError.malformed("xref subsection")
                 }
@@ -153,7 +168,7 @@ nonisolated final class PDFFile {
                     _ = lexer.word() // generation
                     let kind = lexer.word()
                     let number = start + i
-                    guard locations[number] == nil, kind == "n", let offset = Int(offsetWord), offset > 0 else { continue }
+                    guard locations[number] == nil, kind == "n", let offset = Int(offsetWord), offset > 0, isOffset(offset) else { continue }
                     locations[number] = .offset(offset)
                 }
             }
@@ -165,8 +180,9 @@ nonisolated final class PDFFile {
         guard case let .stream(dict, _) = value, dict["Type"]?.nameValue == "XRef",
               let data = decodedStream(value) else { throw PDFSyntaxError.malformed("xref stream") }
         let widths = (dict["W"]?.arrayValue ?? []).compactMap(\.int)
-        guard widths.count == 3 else { throw PDFSyntaxError.malformed("xref /W") }
+        guard widths.count == 3, widths.allSatisfy({ (0...8).contains($0) }) else { throw PDFSyntaxError.malformed("xref /W") }
         let entrySize = widths.reduce(0, +)
+        guard entrySize > 0 else { throw PDFSyntaxError.malformed("xref /W") }
         var ranges: [(Int, Int)] = []
         if let index = dict["Index"]?.arrayValue?.compactMap(\.int), index.count % 2 == 0 {
             for i in stride(from: 0, to: index.count, by: 2) { ranges.append((index[i], index[i + 1])) }
@@ -183,7 +199,7 @@ nonisolated final class PDFFile {
             }
             return result
         }
-        for (start, count) in ranges {
+        for (start, count) in ranges where (0...10_000_000).contains(start) && count >= 0 {
             for i in 0..<count {
                 guard cursor + entrySize <= data.count else { break }
                 let type = field(widths[0], default: 1)
@@ -192,7 +208,7 @@ nonisolated final class PDFFile {
                 let number = start + i
                 guard locations[number] == nil else { continue }
                 switch type {
-                case 1: if second > 0 { locations[number] = .offset(second) }
+                case 1: if second > 0, isOffset(second) { locations[number] = .offset(second) }
                 case 2: locations[number] = .compressed(stream: second, index: third)
                 default: break
                 }
@@ -200,6 +216,8 @@ nonisolated final class PDFFile {
         }
         return (dict, true)
     }
+
+    private func isOffset(_ value: Int) -> Bool { value >= 0 && value < bytes.count }
 
     private func findLast(_ needle: [UInt8]) -> Int? {
         guard bytes.count >= needle.count else { return nil }

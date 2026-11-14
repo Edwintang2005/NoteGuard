@@ -23,8 +23,12 @@ enum ZoneEditorPresenter {
             title: "Is part of your screen unreliable?",
             message: "If a crack or damaged area registers touches you didn't make, NoteGuard can ignore touches in that part of the screen. You can set this up later from the shield button too.",
             preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "No, My Screen Is Fine", style: .cancel))
+        // Marked as asked only once answered, so an interrupted question comes back next launch.
+        alert.addAction(UIAlertAction(title: "No, My Screen Is Fine", style: .cancel) { _ in
+            DeadZoneStore.shared.hasShownSetup = true
+        })
         alert.addAction(UIAlertAction(title: "Mask Off Part of the Screen", style: .default) { [weak presenter] _ in
+            DeadZoneStore.shared.hasShownSetup = true
             if let presenter { present(from: presenter) }
         })
         presenter.present(alert, animated: true)

@@ -50,10 +50,24 @@ final class NotebookViewController: UIViewController {
     private var shapeAssists: [ObjectIdentifier: ShapeAssist] = [:]
     private var cancellables = Set<AnyCancellable>()
     private var isClosing = false
+    /// Run once the notebook has closed (e.g. opening the next file); kept if closing is called off.
+    private var closeCompletions: [() -> Void] = []
+    /// A "couldn't save" alert is on screen, so another failure doesn't stack a second one.
+    private var isShowingSaveFailure = false
     /// Screens presented over the notebook that haven't gone away yet (weak, so one that never
     /// appeared can't keep the palette hidden forever).
     private let coveringControllers = NSHashTable<UIViewController>.weakObjects()
     private let log = Logger(subsystem: "NoteGuard", category: "Notebook")
+
+    /// Every notebook open in any window, to stop one file being opened twice.
+    private static let openNotebooks = NSHashTable<NotebookViewController>.weakObjects()
+
+    static func openNotebook(for url: URL) -> NotebookViewController? {
+        let target = url.standardizedFileURL.resolvingSymlinksInPath()
+        return openNotebooks.allObjects.first {
+            $0.document.fileURL.standardizedFileURL.resolvingSymlinksInPath() == target
+        }
+    }
 
     init(document: NoteDocument, rename: @escaping Renamer, onClosed: @escaping () -> Void) {
         self.document = document
@@ -61,6 +75,7 @@ final class NotebookViewController: UIViewController {
         self.onClosed = onClosed
         self.chrome = NotebookChrome(title: document.localizedName)
         super.init(nibName: nil, bundle: nil)
+        Self.openNotebooks.add(self)
         // Over, not instead of, the Files browser: with .fullScreen UIKit removes the browser (an
         // out-of-process view) from the window while a notebook is open and re-attaches it on
         // close, which could leave part of the file list blank until the app restarted.
@@ -151,6 +166,17 @@ final class NotebookViewController: UIViewController {
             self?.updatePageState()
         }
         document.onAnnotationsChanged = { [weak self] page in self?.sidebar.invalidateThumbnail(for: page) }
+        document.onReloaded = { [weak self] in self?.documentReloaded() }
+
+        // Autosaves happen in the background; tell the user when one can't be written.
+        NotificationCenter.default.publisher(for: UIDocument.stateChangedNotification, object: document)
+            .compactMap { ($0.object as? UIDocument)?.documentState }
+            .removeDuplicates()
+            .sink { [weak self] state in
+                guard let self, state.contains(.savingError), !isClosing else { return }
+                showSaveFailure(retry: { [weak self] in self?.saveNow() })
+            }
+            .store(in: &cancellables)
 
         // Zooming changes how far each page (and its canvas) is magnified; keep ink sharp.
         NotificationCenter.default.publisher(for: .PDFViewScaleChanged, object: pdfView)
@@ -225,6 +251,31 @@ final class NotebookViewController: UIViewController {
     /// After a layer changes, PDFKit must re-render page content it has cached. It has no public
     /// "redraw this page" call, and nudging its private tile layers leaves seams, so reload the
     /// document into the view and return to the same spot and zoom. Thumbnails are rebuilt too.
+    /// The file changed elsewhere and the document read it again: show the new pages and drop
+    /// everything that belonged to the old ones (canvases, selections, cached thumbnails).
+    private func documentReloaded() {
+        log.notice("\(self.document.fileURL.lastPathComponent, privacy: .public) changed elsewhere; reloaded")
+        objectEditor.endEditing()
+        objectEditor.deselect()
+        let anchor = readingPosition()
+        let anchorIndex = anchor.flatMap { pdfView.document?.index(for: $0.page) }
+        let autoScales = pdfView.autoScales
+        let scale = pdfView.scaleFactor
+        for canvas in canvases.values { toolPicker.removeObserver(canvas) }
+        canvases.removeAll()
+        shapeAssists.removeAll()
+        pdfView.document = document.pdf
+        pdfView.autoScales = autoScales
+        if !autoScales { pdfView.scaleFactor = scale }
+        pdfView.layoutDocumentView()
+        if let anchor, let anchorIndex, let page = document.pdf.page(at: min(anchorIndex, document.pdf.pageCount - 1)) {
+            pdfView.go(to: PDFDestination(page: page, at: anchor.point))
+        }
+        sidebar.reloadAll()
+        updatePageState()
+        applyMode(chrome.mode)
+    }
+
     private func redrawAllPages() {
         for index in 0..<document.pdf.pageCount {
             if let page = document.pdf.page(at: index) { sidebar.invalidateThumbnail(for: page) }
@@ -399,8 +450,72 @@ final class NotebookViewController: UIViewController {
     private func saveNow() {
         guard document.hasUnsavedChanges else { return }
         document.autosave { [weak self] success in
-            if !success { self?.log.error("Saving after drawing failed") }
+            guard !success else { return }
+            Task { @MainActor in
+                guard let self else { return }
+                self.log.error("Saving after drawing failed")
+                self.showSaveFailure(retry: { [weak self] in self?.saveNow() })
+            }
         }
+    }
+
+    // MARK: Save failures
+
+    /// Saves, then runs `body` only if the file on disk is now up to date. On failure the user is
+    /// told and can try again or save a copy, so nothing is shared, printed or moved stale.
+    private func afterSaving(_ body: @escaping () -> Void) {
+        Task { [weak self] in
+            guard let self else { return }
+            if await document.save(to: document.fileURL, for: .forOverwriting) {
+                body()
+            } else {
+                showSaveFailure(retry: { [weak self] in self?.afterSaving(body) })
+            }
+        }
+    }
+
+    /// Explains that the notebook couldn't be written to its file and offers a way out.
+    /// `discard`, when given, adds a destructive "close without saving" choice.
+    private func showSaveFailure(retry: @escaping () -> Void, discard: (() -> Void)? = nil, cancel: (() -> Void)? = nil) {
+        guard !isShowingSaveFailure else { return }
+        isShowingSaveFailure = true
+        let alert = UIAlertController(
+            title: "Couldn’t save “\(chrome.title)”",
+            message: "Your changes are still here. The file may have been moved or deleted, its location may be offline, or this iPad may be out of space. Try again, or save a copy somewhere else.",
+            preferredStyle: .alert)
+        func add(_ title: String, _ style: UIAlertAction.Style, _ action: @escaping () -> Void) {
+            alert.addAction(UIAlertAction(title: title, style: style) { [weak self] _ in
+                self?.isShowingSaveFailure = false
+                action()
+            })
+        }
+        add("Try Again", .default, retry)
+        add("Save a Copy…", .default) { [weak self] in self?.exportCopy() }
+        if let discard { add("Close Without Saving", .destructive, discard) }
+        add(discard == nil ? "Cancel" : "Keep Editing", .cancel, cancel ?? {})
+        presentOnTop(alert)
+    }
+
+    /// Writes the notebook as it is now to a new file the user picks.
+    private func exportCopy() {
+        do {
+            guard let data = try document.contents(forType: document.fileType ?? "com.adobe.pdf") as? Data else {
+                throw NoteDocument.DocumentError.unwritable
+            }
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let copy = folder.appendingPathComponent(document.fileURL.lastPathComponent)
+            try data.write(to: copy)
+            presentOnTop(UIDocumentPickerViewController(forExporting: [copy], asCopy: true))
+        } catch {
+            showAlert("Couldn’t make a copy", message: error.localizedDescription)
+        }
+    }
+
+    private func presentOnTop(_ controller: UIViewController) {
+        var top: UIViewController = self
+        while let next = top.presentedViewController, !next.isBeingDismissed { top = next }
+        top.present(controller, animated: true)
     }
 
     // MARK: Actions
@@ -481,9 +596,8 @@ final class NotebookViewController: UIViewController {
 
     private func performRename(to name: String) {
         // Save first so nothing in memory is lost if the file moves under us.
-        Task { [weak self] in
+        afterSaving { [weak self] in
             guard let self else { return }
-            _ = await document.save(to: document.fileURL, for: .forOverwriting)
             rename(document.fileURL, name) { [weak self] result in
                 guard let self else { return }
                 switch result {
@@ -497,9 +611,8 @@ final class NotebookViewController: UIViewController {
     }
 
     private func share() {
-        Task { [weak self] in
+        afterSaving { [weak self] in
             guard let self else { return }
-            _ = await document.save(to: document.fileURL, for: .forOverwriting)
             let sheet = UIActivityViewController(activityItems: [document.fileURL], applicationActivities: nil)
             sheet.popoverPresentationController?.sourceView = view
             sheet.popoverPresentationController?.sourceRect = titleAnchor
@@ -508,9 +621,8 @@ final class NotebookViewController: UIViewController {
     }
 
     private func printDocument() {
-        Task { [weak self] in
+        afterSaving { [weak self] in
             guard let self else { return }
-            _ = await document.save(to: document.fileURL, for: .forOverwriting)
             let printer = UIPrintInteractionController.shared
             let info = UIPrintInfo.printInfo()
             info.jobName = chrome.title
@@ -673,18 +785,42 @@ final class NotebookViewController: UIViewController {
 
     // MARK: Closing
 
+    /// Saves and closes the notebook. If saving fails the notebook stays open and the user
+    /// decides: try again, save a copy, close without saving, or keep editing.
     func close(completion: (() -> Void)? = nil) {
+        if let completion { closeCompletions.append(completion) }
         guard !isClosing else { return }
         isClosing = true
         objectEditor.endEditing()
         syncPalette() // isClosing hides it
         Task { [weak self] in
             guard let self else { return }
-            let success = await document.close()
-            if !success { log.error("Saving \(self.document.fileURL.lastPathComponent, privacy: .public) failed") }
-            onClosed()
-            dismiss(animated: true, completion: completion)
+            if document.hasUnsavedChanges, !(await document.save(to: document.fileURL, for: .forOverwriting)) {
+                log.error("Saving \(self.document.fileURL.lastPathComponent, privacy: .public) on close failed")
+                isClosing = false
+                syncPalette()
+                showSaveFailure(
+                    retry: { [weak self] in self?.close() },
+                    discard: { [weak self] in
+                        guard let self else { return }
+                        isClosing = true
+                        document.updateChangeCount(.cleared)
+                        Task { await self.finishClosing() }
+                    })
+                return
+            }
+            await finishClosing()
         }
+    }
+
+    private func finishClosing() async {
+        // Everything is saved (or deliberately dropped), so this only closes the file.
+        if !(await document.close()) { log.error("Closing \(self.document.fileURL.lastPathComponent, privacy: .public) failed") }
+        Self.openNotebooks.remove(self)
+        onClosed()
+        let completions = closeCompletions
+        closeCompletions = []
+        dismiss(animated: true) { completions.forEach { $0() } }
     }
 }
 

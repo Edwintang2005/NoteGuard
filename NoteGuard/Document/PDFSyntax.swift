@@ -168,10 +168,15 @@ nonisolated struct PDFLexer {
     let bytes: [UInt8]
     var index: Int
     var resolveLength: ((Int, Int) -> Int?)?
+    /// How deeply arrays and dictionaries are nested at the current position; damaged files can
+    /// nest without end, which would otherwise overflow the stack.
+    private var depth = 0
+    private static let maxDepth = 200
 
     init(bytes: [UInt8], at index: Int = 0) {
         self.bytes = bytes
-        self.index = index
+        // Offsets come from the file itself, so they may be anywhere.
+        self.index = min(max(index, 0), bytes.count)
     }
 
     // MARK: Character classes
@@ -207,6 +212,7 @@ nonisolated struct PDFLexer {
 
     /// A run of regular characters (a number, keyword or bare word).
     mutating func word() -> String {
+        index = min(max(index, 0), bytes.count)
         skipWhitespace()
         let start = index
         while index < bytes.count, Self.isRegular(bytes[index]) { index += 1 }
@@ -229,6 +235,9 @@ nonisolated struct PDFLexer {
     }
 
     mutating func object() throws -> PDFValue {
+        guard depth < Self.maxDepth else { throw PDFSyntaxError.malformed("nested too deeply") }
+        depth += 1
+        defer { depth -= 1 }
         skipWhitespace()
         guard index < bytes.count else { throw PDFSyntaxError.malformed("unexpected end") }
         let byte = bytes[index]
@@ -314,7 +323,7 @@ nonisolated struct PDFLexer {
         case let .reference(number, generation)?: length = resolveLength?(number, generation)
         default: break
         }
-        if let length, start + length <= bytes.count, endstreamFollows(start + length) {
+        if let length, length >= 0, length <= bytes.count - start, endstreamFollows(start + length) {
             index = start + length
         } else {
             // Bad or missing length: scan for the keyword.
@@ -416,7 +425,7 @@ nonisolated struct PDFLexer {
             if !Self.isWhitespace(bytes[index]) { digits.append(bytes[index]) }
             index += 1
         }
-        index += 1
+        index = min(index + 1, bytes.count)
         if digits.count % 2 == 1 { digits.append(UInt8(ascii: "0")) }
         var out: [UInt8] = []
         var i = 0
@@ -455,7 +464,8 @@ nonisolated enum Flate {
     }
 
     /// Undoes a PNG predictor (DecodeParms /Predictor 10–15).
-    static func unpredict(_ data: [UInt8], columns: Int, colors: Int = 1, bitsPerComponent: Int = 8) -> [UInt8] {
+    static func unpredict(_ data: [UInt8], columns: Int, colors: Int = 1, bitsPerComponent: Int = 8) -> [UInt8]? {
+        guard (1...1_000_000).contains(columns), (1...32).contains(colors), [1, 2, 4, 8, 16].contains(bitsPerComponent) else { return nil }
         let bpp = max(1, colors * bitsPerComponent / 8)
         let rowLength = (columns * colors * bitsPerComponent + 7) / 8
         var out: [UInt8] = []

@@ -96,6 +96,14 @@ final class PageSidebar: UIView {
         updateHighlight()
     }
 
+    /// After the whole document was replaced: forget every cached thumbnail.
+    func reloadAll() {
+        thumbnails.removeAll()
+        pendingInvalidations.removeAll()
+        reloadPages()
+        reloadBookmarks()
+    }
+
     func reloadBookmarks() {
         bookmarks = document.bookmarks
         bookmarkList.reloadData()

@@ -45,8 +45,15 @@ cracked screen and a passive (non-Bluetooth) stylus.
 - **Saving never rewrites your PDF.** NoteGuard appends its changes (ink, text boxes, images, and
   page or bookmark changes) to the end of the original file as an incremental update, the way
   Acrobat does, so the original bytes, layers and links stay exactly as they were. Each save
-  replaces the previous update from the same session rather than piling up. (PDFKit's own save
-  rewrites every page on iOS, which strips layers and can bake broken rendering into slides.)
+  replaces the previous update from the same session rather than piling up, and only pages you
+  changed are written: other pages' ink, text boxes and images (including other apps' text boxes
+  and ink NoteGuard can't read) are kept byte for byte. (PDFKit's own save rewrites every page on
+  iOS, which strips layers and can bake broken rendering into slides.)
+- **Saving never fails silently.** If a notebook can't be written (moved, deleted, offline, iPad
+  full), NoteGuard says so and offers Try Again or Save a Copy; closing waits until the work is
+  saved or you choose to close without saving. If the file changes elsewhere while it's open (iCloud
+  sync, another app), the notebook reloads with the new version. A file is only ever open in one
+  window at a time.
 - **Ink lives inside the PDF, as vectors.** Each page's handwriting is saved as a standard PDF
   annotation drawn with vector paths (textured pencil/crayon/watercolour strokes as 288 dpi images),
   so Files, Preview and Acrobat show it crisply at any zoom. The same annotation carries the raw
@@ -60,13 +67,18 @@ cracked screen and a passive (non-Bluetooth) stylus.
 
 ## How the shield works
 
-A small transparent window floats above the app, sized to the zones' bounding box. Touches that land in a
-zone go to that window and are discarded. Everything else reaches the app normally. The window has
-to stay zone-sized: a full-screen pass-through window stops the system Files browser (which runs
-in another process) from receiving touches at all.
+Small transparent windows float above the app, covering the zones. Touches that land in a zone go
+to one of those windows and are discarded. Everything else reaches the app normally. The windows
+have to stay zone-sized: a pass-through window stops the system Files browser (which runs in
+another process) from receiving touches anywhere it covers. So each zone gets its own windows: a
+rectangle gets one, and round or freehand zones are cut into strips along their outline.
 
-On the Files browser screen (which runs in another process) the whole bounding box of a round or
-freehand zone may ignore touches; inside notebooks only the outline itself does.
+On the Files browser screen a strip of up to about 24 points around a round or freehand zone may
+also ignore touches; inside notebooks only the outline itself does. The shield windows never take
+keyboard focus.
+
+If a zone ever covers the buttons needed to turn the shield off, open the Settings app → NoteGuard
+and switch on **Turn Off Touch Shield**, then go back to NoteGuard.
 
 Zones are stored against the physical glass (the screen's fixed, home-button-down coordinate
 space), so they stay on the crack through rotation, Split View and Stage Manager.
@@ -127,6 +139,7 @@ in the shield menu.
 - Textured inks (pencil, crayon, watercolour) are saved as high-resolution images rather than vectors.
 - Encrypted PDFs, and the rare file NoteGuard can't parse, are still saved by PDFKit's full rewrite,
   which drops layers (optional content) on iOS.
-- Whole-PDF rewrites on save: fast for notebooks, but a several-hundred-page scanned textbook will
-  still take a moment each autosave (PDFKit has no incremental save).
+- When a page's ink changes, all of that page's ink is drawn again on save, on the main thread.
+- A file that changes elsewhere while it's open is reloaded; if iCloud reports a conflict between
+  versions, they're left for the Files app to resolve.
 - Inside the Files browser itself the zone tint may not be visible, though blocking still applies.
