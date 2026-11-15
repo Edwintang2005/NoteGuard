@@ -50,6 +50,8 @@ final class NotebookViewController: UIViewController {
     private var shapeAssists: [ObjectIdentifier: ShapeAssist] = [:]
     private var cancellables = Set<AnyCancellable>()
     private var isClosing = false
+    /// Undo or redo is putting ink back on a canvas, so the change isn't recorded as a new step.
+    private var isSettingInk = false
     /// Run once the notebook has closed (e.g. opening the next file); kept if closing is called off.
     private var closeCompletions: [() -> Void] = []
     /// A "couldn't save" alert is on screen, so another failure doesn't stack a second one.
@@ -165,7 +167,10 @@ final class NotebookViewController: UIViewController {
             self?.sidebar.reloadPages()
             self?.updatePageState()
         }
-        document.onAnnotationsChanged = { [weak self] page in self?.sidebar.invalidateThumbnail(for: page) }
+        document.onAnnotationsChanged = { [weak self] page in
+            self?.sidebar.invalidateThumbnail(for: page)
+            self?.objectEditor.validateSelection() // e.g. undo removed the selected image
+        }
         document.onReloaded = { [weak self] in self?.documentReloaded() }
 
         // Autosaves happen in the background; tell the user when one can't be written.
@@ -313,7 +318,7 @@ final class NotebookViewController: UIViewController {
         host.canvas.isUserInteractionEnabled = mode == .draw && !lassoOn
     }
 
-    /// One undo step for a lasso edit; works whether or not the page is still on screen.
+    /// One undo step for an ink change; works whether or not the page is still on screen.
     private func registerInkUndo(before: PKDrawing, after: PKDrawing, page: PDFPage, actionName: String) {
         document.undoManager.registerUndo(withTarget: self) { controller in
             controller.setInk(before, on: page)
@@ -324,7 +329,9 @@ final class NotebookViewController: UIViewController {
 
     private func setInk(_ drawing: PKDrawing, on page: PDFPage) {
         if let canvas = canvases[ObjectIdentifier(page)] {
+            isSettingInk = true
             canvas.drawing = drawing // saved through the canvas delegate
+            isSettingInk = false
         } else {
             document.setDrawing(drawing, for: page)
             sidebar.invalidateThumbnail(for: page)
@@ -560,11 +567,12 @@ final class NotebookViewController: UIViewController {
         )
     }
 
-    /// Where popovers (share, print) point: the title at the leading end of the bar.
+    /// Where popovers (share, print) point: under the middle of the bar, which is centred in its
+    /// full-width host and changes layout with the window's width.
     private var titleAnchor: CGRect {
         guard let bar = toolbarHost?.view else { return .zero }
         let frame = bar.convert(bar.bounds, to: view)
-        return CGRect(x: frame.minX + 40, y: frame.minY, width: 200, height: frame.height)
+        return CGRect(x: frame.midX - 60, y: frame.minY, width: 120, height: frame.height)
     }
 
     private func promptText(title: String, message: String? = nil, initial: String, action: String,
@@ -772,6 +780,8 @@ final class NotebookViewController: UIViewController {
     }
 
     private func pagesDidChange() {
+        objectEditor.validateSelection()
+        sidebar.reloadBookmarks() // page numbers moved; bookmarks of deleted pages are gone
         pdfView.layoutDocumentView()
         sidebar.reloadPages()
         updatePageState()
@@ -842,7 +852,8 @@ extension NotebookViewController: PDFPageOverlayViewProvider {
         let key = ObjectIdentifier(page)
         if let existing = canvases[key]?.superview { return existing }
 
-        let canvas = PKCanvasView()
+        let canvas = InkCanvasView()
+        canvas.documentUndoManager = document.undoManager
         canvas.backgroundColor = .clear
         canvas.isOpaque = false
         canvas.drawingPolicy = .anyInput
@@ -874,14 +885,31 @@ extension NotebookViewController: PDFPageOverlayViewProvider {
 }
 
 extension NotebookViewController: PKCanvasViewDelegate {
+    /// Every ink change on a canvas: save it to the document and record it as one undo step
+    /// (PencilKit's own undo is switched off; see `InkCanvasView`).
     func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
-        guard let key = canvases.first(where: { $0.value === canvasView })?.key else { return }
-        (canvasView.superview as? PageCanvasHost)?.lasso.drawingChangedElsewhere()
-        // A snapped shape replaces the stroke and triggers another change; save on that one.
-        if shapeAssists[key]?.drawingDidChange() == true { return }
-        guard let page = document.pdf.page(withKey: key) else { return }
-        document.setDrawing(canvasView.drawing, for: page)
+        guard let key = canvases.first(where: { $0.value === canvasView })?.key,
+              let page = document.pdf.page(withKey: key) else { return }
+        let host = canvasView.superview as? PageCanvasHost
+        host?.lasso.drawingChangedElsewhere()
+        let before = document.drawings[key] ?? PKDrawing()
+        let after = canvasView.drawing
+        document.setDrawing(after, for: page)
         sidebar.invalidateThumbnail(for: page)
+
+        // Undo/redo putting ink back, and lasso edits (which record one step when they finish),
+        // aren't new steps.
+        guard !isSettingInk, host?.lasso.isApplying != true else { return }
+        let assist = shapeAssists[key]
+        let name = assist?.currentActionName
+            ?? (canvasView.tool is PKEraserTool || after.strokes.count < before.strokes.count ? "Erase" : "Draw")
+        registerInkUndo(before: before, after: after, page: page, actionName: name)
+
+        // A stroke that ended on a held shape: swap in the shape on the next turn of the run loop,
+        // so it's an undo step of its own (undo once to get the freehand stroke back).
+        if assist?.hasPendingShape == true {
+            DispatchQueue.main.async { [weak assist] in assist?.applyPendingShapeNow() }
+        }
     }
 }
 

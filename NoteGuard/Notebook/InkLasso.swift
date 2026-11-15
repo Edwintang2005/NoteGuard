@@ -287,7 +287,12 @@ final class InkLassoView: UIView {
 
     private func handle(at point: CGPoint) -> CGPoint? {
         guard !selected.isEmpty, !selectionBounds.isNull else { return nil }
-        let radius = 26 / magnification
+        // Corners can be grabbed from 26 points away outside the box. Inside it, only from a third
+        // of its shorter side, so a small selection (a word) still has a middle to drag it by.
+        let full = 26 / magnification
+        let radius = selectionBounds.contains(point)
+            ? min(full, min(selectionBounds.width, selectionBounds.height) / 3)
+            : full
         return corners(of: selectionBounds)
             .filter { hypot($0.x - point.x, $0.y - point.y) <= radius }
             .min { hypot($0.x - point.x, $0.y - point.y) < hypot($1.x - point.x, $1.y - point.y) }

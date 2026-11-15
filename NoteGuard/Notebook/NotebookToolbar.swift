@@ -28,82 +28,169 @@ struct NotebookToolbar: View {
     let actions: NotebookActions
 
     var body: some View {
-        bar
-            .frame(maxWidth: .infinity) // centred in the full-width host
+        // The widest layout that fits: everything; then with the title shortened and the less
+        // used buttons folded into a menu; then without the title; then with Undo in the menu too. Close and the shield are
+        // always there, so the notebook can always be closed and the shield turned off.
+        ViewThatFits(in: .horizontal) {
+            bar { full(titleWidth: 280) }
+            bar { compact(titleWidth: 150) }
+            bar { tight(withUndo: true) }
+            bar { tight(withUndo: false) }
+        }
+        .dynamicTypeSize(...DynamicTypeSize.xxLarge) // a bar of icons can't grow without end
+        .frame(maxWidth: .infinity) // centred in the full-width host
     }
 
-    private var bar: some View {
-        HStack(spacing: 16) {
-            Button(action: actions.close) {
-                Image(systemName: "chevron.backward")
-            }
-            .accessibilityLabel("Save and close")
+    private func bar<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        HStack(spacing: 2) { content() }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 2)
+            .glassEffect(.regular, in: .capsule)
+            .fixedSize()
+    }
 
-            Menu {
-                Button("Rename…", systemImage: "pencil", action: actions.rename)
-                Button("Share…", systemImage: "square.and.arrow.up", action: actions.share)
-                Button("Print…", systemImage: "printer", action: actions.print)
-            } label: {
-                HStack(spacing: 4) {
-                    Text(chrome.title)
-                        .font(.headline)
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    Image(systemName: "chevron.down.circle.fill")
-                        .symbolRenderingMode(.hierarchical)
-                        .font(.subheadline)
-                }
-            }
-            .layoutPriority(1)
-            .accessibilityLabel("Document menu, \(chrome.title)")
+    @ViewBuilder private func full(titleWidth: CGFloat) -> some View {
+        closeButton
+        titleMenu(maxWidth: titleWidth)
+        Divider().frame(height: 24)
+        modeButtons
+        insertMenu
+        undoButton
+        redoButton
+        pagesMenu
+        sidebarButton
+        ShieldMenu(store: store, onEditZones: actions.editZones)
+            .frame(minWidth: 44, minHeight: 44).contentShape(.rect) // its label can show a count
+    }
 
-            Divider().frame(height: 24)
+    @ViewBuilder private func compact(titleWidth: CGFloat) -> some View {
+        closeButton
+        titleMenu(maxWidth: titleWidth)
+        Divider().frame(height: 24)
+        modeButtons
+        insertMenu
+        undoButton
+        moreMenu(includingTitle: false, includingUndo: false)
+        ShieldMenu(store: store, onEditZones: actions.editZones)
+            .frame(minWidth: 44, minHeight: 44).contentShape(.rect) // its label can show a count
+    }
 
-            modeButton(.scroll, symbol: "hand.raised", label: "Scroll, and move text boxes and images")
-            modeButton(.draw, symbol: "pencil.tip.crop.circle", label: "Draw and annotate")
-            laserButton
+    @ViewBuilder private func tight(withUndo: Bool) -> some View {
+        closeButton
+        modeButtons
+        if withUndo { undoButton }
+        moreMenu(includingTitle: true, includingUndo: !withUndo)
+        ShieldMenu(store: store, onEditZones: actions.editZones)
+            .frame(minWidth: 44, minHeight: 44).contentShape(.rect) // its label can show a count
+    }
 
-            Menu {
-                Button("Text Box", systemImage: "character.textbox", action: actions.insertTextBox)
-                Button("Photo…", systemImage: "photo", action: actions.insertPhoto)
-                Button("Image from Files…", systemImage: "folder", action: actions.insertImageFile)
-                Divider()
-                Menu("Page After This One", systemImage: "doc.badge.plus") {
-                    ForEach(PageTemplate.allCases) { template in
-                        Button(template.title, systemImage: template.symbol) { actions.addPage(.builtIn(template)) }
-                    }
-                    if !chrome.customTemplates.isEmpty {
-                        Section("My Templates") {
-                            ForEach(chrome.customTemplates) { template in
-                                Button(template.name, systemImage: "doc.richtext") { actions.addPage(.custom(template)) }
-                            }
-                        }
-                    }
-                }
-            } label: {
-                Image(systemName: "plus.circle")
-            }
-            .accessibilityLabel("Insert")
+    // MARK: Pieces
 
-            Button(action: actions.undo) { Image(systemName: "arrow.uturn.backward") }
-                .accessibilityLabel("Undo")
-            Button(action: actions.redo) { Image(systemName: "arrow.uturn.forward") }
-                .accessibilityLabel("Redo")
-
-            pagesMenu
-
-            Button(action: actions.toggleSidebar) {
-                Image(systemName: "sidebar.leading")
-                    .symbolVariant(chrome.isSidebarVisible ? .fill : .none)
-            }
-            .accessibilityLabel("Pages and bookmarks")
-
-            ShieldMenu(store: store, onEditZones: actions.editZones)
+    private var closeButton: some View {
+        Button(action: actions.close) {
+            Image(systemName: "chevron.backward").toolbarTarget()
         }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 10)
-        .glassEffect(.regular, in: .capsule)
+        .accessibilityLabel("Save and close")
+    }
+
+    private func titleMenu(maxWidth: CGFloat) -> some View {
+        Menu {
+            titleMenuItems
+        } label: {
+            HStack(spacing: 4) {
+                Text(chrome.title)
+                    .font(.headline)
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Image(systemName: "chevron.down.circle.fill")
+                    .symbolRenderingMode(.hierarchical)
+                    .font(.subheadline)
+            }
+            .frame(maxWidth: maxWidth, minHeight: 44)
+            .padding(.horizontal, 6)
+            .contentShape(.rect)
+        }
+        .accessibilityLabel("Document menu, \(chrome.title)")
+    }
+
+    @ViewBuilder private var titleMenuItems: some View {
+        Button("Rename…", systemImage: "pencil", action: actions.rename)
+        Button("Share…", systemImage: "square.and.arrow.up", action: actions.share)
+        Button("Print…", systemImage: "printer", action: actions.print)
+    }
+
+    @ViewBuilder private var modeButtons: some View {
+        modeButton(.scroll, symbol: "hand.raised", label: "Hand", hint: "Scroll, and move text boxes and images")
+        modeButton(.draw, symbol: "pencil.tip.crop.circle", label: "Pen", hint: "Draw and annotate")
+        laserButton
+    }
+
+    private var insertMenu: some View {
+        Menu {
+            insertMenuItems
+        } label: {
+            Image(systemName: "plus.circle").toolbarTarget()
+        }
+        .accessibilityLabel("Insert")
+    }
+
+    @ViewBuilder private var insertMenuItems: some View {
+        Button("Text Box", systemImage: "character.textbox", action: actions.insertTextBox)
+        Button("Photo…", systemImage: "photo", action: actions.insertPhoto)
+        Button("Image from Files…", systemImage: "folder", action: actions.insertImageFile)
+        Divider()
+        Menu("Page After This One", systemImage: "doc.badge.plus") {
+            ForEach(PageTemplate.allCases) { template in
+                Button(template.title, systemImage: template.symbol) { actions.addPage(.builtIn(template)) }
+            }
+            if !chrome.customTemplates.isEmpty {
+                Section("My Templates") {
+                    ForEach(chrome.customTemplates) { template in
+                        Button(template.name, systemImage: "doc.richtext") { actions.addPage(.custom(template)) }
+                    }
+                }
+            }
+        }
+    }
+
+    private var undoButton: some View {
+        Button(action: actions.undo) { Image(systemName: "arrow.uturn.backward").toolbarTarget() }
+            .accessibilityLabel("Undo")
+    }
+
+    private var redoButton: some View {
+        Button(action: actions.redo) { Image(systemName: "arrow.uturn.forward").toolbarTarget() }
+            .accessibilityLabel("Redo")
+    }
+
+    private var sidebarButton: some View {
+        Button(action: actions.toggleSidebar) {
+            Image(systemName: "sidebar.leading")
+                .symbolVariant(chrome.isSidebarVisible ? .fill : .none)
+                .toolbarTarget()
+        }
+        .accessibilityLabel("Pages and bookmarks")
+    }
+
+    /// What doesn't fit in a narrow window.
+    private func moreMenu(includingTitle: Bool, includingUndo: Bool) -> some View {
+        Menu {
+            if includingUndo {
+                Button("Undo", systemImage: "arrow.uturn.backward", action: actions.undo)
+            }
+            if includingTitle {
+                Section(chrome.title) { titleMenuItems }
+                Menu("Insert", systemImage: "plus.circle") { insertMenuItems }
+            }
+            Button("Redo", systemImage: "arrow.uturn.forward", action: actions.redo)
+            Button(chrome.isSidebarVisible ? "Hide Pages and Bookmarks" : "Show Pages and Bookmarks",
+                   systemImage: "sidebar.leading", action: actions.toggleSidebar)
+            Menu("This Page", systemImage: "doc.on.doc") { pagesMenuItems }
+        } label: {
+            Image(systemName: "ellipsis.circle").toolbarTarget()
+        }
+        .accessibilityLabel("More")
     }
 
     /// Tap: laser on or off. Long-press: choose fading lines or a plain dot.
@@ -118,31 +205,39 @@ struct NotebookToolbar: View {
         } label: {
             Image(systemName: chrome.laserStyle.symbol)
                 .symbolVariant(active ? .fill : .none)
-                .padding(6)
-                .background(active ? Color.accentColor.opacity(0.18) : .clear, in: .circle)
+                .toolbarTarget(highlighted: active)
         } primaryAction: {
             chrome.mode = active ? .scroll : .laser
         }
-        .accessibilityLabel("Laser pointer, \(chrome.laserStyle.title). Long-press to change.")
+        .accessibilityLabel("Laser, \(chrome.laserStyle.title)")
+        .accessibilityHint("Long-press to choose lines or a dot.")
         .accessibilityAddTraits(active ? .isSelected : [])
     }
 
     /// Tapping the active mode again (pen or laser) goes back to scrolling, which closes the palette.
-    private func modeButton(_ mode: InteractionMode, symbol: String, label: String) -> some View {
+    private func modeButton(_ mode: InteractionMode, symbol: String, label: String, hint: String) -> some View {
         Button {
             chrome.mode = chrome.mode == mode ? .scroll : mode
         } label: {
             Image(systemName: symbol)
                 .symbolVariant(chrome.mode == mode ? .fill : .none)
-                .padding(6)
-                .background(chrome.mode == mode ? Color.accentColor.opacity(0.18) : .clear, in: .circle)
+                .toolbarTarget(highlighted: chrome.mode == mode)
         }
         .accessibilityLabel(label)
+        .accessibilityHint(hint)
         .accessibilityAddTraits(chrome.mode == mode ? .isSelected : [])
     }
 
     private var pagesMenu: some View {
         Menu {
+            pagesMenuItems
+        } label: {
+            Image(systemName: "doc.on.doc").toolbarTarget()
+        }
+        .accessibilityLabel("This page")
+    }
+
+    @ViewBuilder private var pagesMenuItems: some View {
             Button("Duplicate This Page", systemImage: "plus.square.on.square", action: actions.duplicatePage)
             Button(chrome.isCurrentPageBookmarked ? "Remove Bookmark" : "Bookmark This Page",
                    systemImage: chrome.isCurrentPageBookmarked ? "bookmark.slash" : "bookmark",
@@ -157,9 +252,15 @@ struct NotebookToolbar: View {
             }
             Divider()
             Button("Delete This Page…", systemImage: "trash", role: .destructive, action: actions.deletePage)
-        } label: {
-            Image(systemName: "doc.on.doc")
-        }
-        .accessibilityLabel("Pages")
+    }
+}
+
+private extension View {
+    /// A 44-point touch target (the minimum for a finger or a passive stylus), with a tinted
+    /// circle behind the icon when it's the active mode.
+    func toolbarTarget(highlighted: Bool = false) -> some View {
+        frame(width: 44, height: 44)
+            .background(highlighted ? Color.accentColor.opacity(0.18) : .clear, in: .circle)
+            .contentShape(.rect)
     }
 }

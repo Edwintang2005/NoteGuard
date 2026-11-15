@@ -30,17 +30,44 @@ final class LaserPointer: NSObject, UIGestureRecognizerDelegate {
         set { overlay.style = newValue }
     }
     private let press = UILongPressGestureRecognizer()
+    private weak var target: UIView?
+    /// PDFView's own taps and long presses, switched off while pointing (see `isActive`).
+    private var silenced: [UIGestureRecognizer] = []
 
     var isActive = false {
         didSet {
+            guard isActive != oldValue else { return }
             press.isEnabled = isActive
-            if !isActive { overlay.clear() }
+            if isActive {
+                silencePageGestures()
+            } else {
+                overlay.clear()
+                for gesture in silenced { gesture.isEnabled = true }
+                silenced = []
+            }
+        }
+    }
+
+    /// While presenting, holding the pointer still mustn't start selecting text and passing over
+    /// a link mustn't follow it, so PDFView's tap and long-press recognisers are switched off.
+    /// Pans and pinches stay on: two fingers still scroll and zoom.
+    private func silencePageGestures() {
+        guard let target else { return }
+        var views = [target]
+        while let view = views.popLast() {
+            views += view.subviews
+            for gesture in view.gestureRecognizers ?? [] where gesture !== press && gesture.isEnabled
+                && (gesture is UITapGestureRecognizer || gesture is UILongPressGestureRecognizer) {
+                gesture.isEnabled = false
+                silenced.append(gesture)
+            }
         }
     }
 
     /// `target` receives the touches; the lines are drawn in an overlay covering it, added to
     /// `container` just above `sibling`.
     init(target: UIView, container: UIView, above sibling: UIView) {
+        self.target = target
         super.init()
         overlay.translatesAutoresizingMaskIntoConstraints = false
         container.insertSubview(overlay, aboveSubview: sibling)
