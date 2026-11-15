@@ -16,6 +16,9 @@ final class ObjectEditor: NSObject {
     private lazy var editMenu = UIEditMenuInteraction(delegate: self)
     private var observers: [NSObjectProtocol] = []
     private var offsetObservation: NSKeyValueObservation?
+    private weak var scrollView: UIScrollView?
+    /// How much bottom inset the keyboard added to the scroll view (so it can be taken off again).
+    private var keyboardInset: CGFloat = 0
 
     private(set) var selection: (annotation: PDFAnnotation, page: PDFPage)?
 
@@ -71,6 +74,17 @@ final class ObjectEditor: NSObject {
                 MainActor.assumeIsolated { self?.refresh() }
             })
         }
+        for name in [UIResponder.keyboardWillChangeFrameNotification, UIResponder.keyboardWillHideNotification] {
+            observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+                let frame = (note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue
+                let hiding = note.name == UIResponder.keyboardWillHideNotification
+                MainActor.assumeIsolated { self?.keyboardChanged(to: hiding ? nil : frame) }
+            })
+        }
+    }
+
+    isolated deinit {
+        for observer in observers { NotificationCenter.default.removeObserver(observer) }
     }
 
     /// Lets a drag that starts on an object or handle move it instead of scrolling. Drags that start
@@ -81,6 +95,7 @@ final class ObjectEditor: NSObject {
 
     /// The PDF's internal scroll view, to follow scrolling with the selection outline.
     func follow(scrollView: UIScrollView?) {
+        self.scrollView = scrollView
         offsetObservation = scrollView?.observe(\.contentOffset, options: []) { [weak self] _, _ in
             MainActor.assumeIsolated { self?.refresh() }
         }
@@ -89,12 +104,15 @@ final class ObjectEditor: NSObject {
     // MARK: Inserting
 
     func insertTextBox() {
-        guard let (page, center) = visibleCenter() else { return }
+        // In the upper part of the screen, where the keyboard won't cover it.
+        guard let (page, center) = visiblePoint(atFractionOfHeight: 0.3) else { return }
         let size = CGSize(width: 260, height: 36)
         let bounds = clamp(CGRect(x: center.x - size.width / 2, y: center.y - size.height / 2,
                                   width: size.width, height: size.height), to: page)
         let box = TextBox.make(bounds: bounds)
-        document.addAnnotation(box, to: page, actionName: "Add Text Box")
+        // Not recorded yet: a new box becomes one "Add Text Box" undo step when typing ends, or
+        // disappears without a trace if nothing was typed.
+        page.addAnnotation(box)
         select(box, on: page, showMenu: false)
         beginEditing(box, on: page, isNew: true)
     }
@@ -113,6 +131,21 @@ final class ObjectEditor: NSObject {
     }
 
     // MARK: Selection
+
+    /// Lets go of a selection whose object or page is gone (undo, page deleted, file reloaded).
+    func validateSelection() {
+        if let editing, !isLive(editing.annotation, on: editing.page) {
+            textView?.removeFromSuperview()
+            textView = nil
+            self.editing = nil
+            onTextEditingChanged?(false)
+        }
+        if let selection, !isLive(selection.annotation, on: selection.page) { deselect() }
+    }
+
+    private func isLive(_ annotation: PDFAnnotation, on page: PDFPage) -> Bool {
+        document.index(of: page) != nil && page.annotations.contains { $0 === annotation }
+    }
 
     func deselect() {
         endEditing()
@@ -138,7 +171,12 @@ final class ObjectEditor: NSObject {
     func refresh() {
         overlay.selectionRect = editing == nil ? selectionRect : nil
         if let editing, let textView, let pdfView {
-            textView.frame = pdfView.convert(editing.annotation.bounds, from: editing.page).insetBy(dx: -4, dy: -4)
+            // Keep any height the box has grown by while typing (the annotation catches up at the end).
+            let frame = pdfView.convert(editing.annotation.bounds, from: editing.page).insetBy(dx: -4, dy: -4)
+            let grownBy = textView.bounds.height - (textView.frame == .zero ? 0 : frame.height)
+            textView.frame = grownBy > 0 && textView.frame != .zero
+                ? CGRect(x: frame.minX, y: frame.minY, width: frame.width, height: frame.height + grownBy)
+                : frame
             textView.font = font(for: editing.annotation, scaledBy: pdfView.scaleFactor)
         }
     }
@@ -260,7 +298,7 @@ final class ObjectEditor: NSObject {
         editMenu.dismissMenu()
         editing = (annotation, page, isNew)
 
-        let textView = UITextView()
+        let textView = TextBoxTextView()
         textView.text = annotation.contents
         textView.textColor = annotation.fontColor ?? .black
         textView.backgroundColor = UIColor.systemBlue.withAlphaComponent(0.06)
@@ -290,23 +328,60 @@ final class ObjectEditor: NSObject {
         editing.annotation.shouldDisplay = true
 
         if text.isEmpty {
-            // An empty text box isn't worth keeping.
-            document.removeAnnotation(editing.annotation, from: editing.page, actionName: "Delete Text Box")
+            // An empty text box isn't worth keeping. A new one was never recorded, so it just goes.
+            if editing.isNew {
+                editing.page.removeAnnotation(editing.annotation)
+            } else {
+                document.removeAnnotation(editing.annotation, from: editing.page, actionName: "Delete Text Box")
+            }
             if selection?.annotation === editing.annotation { selection = nil }
+        } else if editing.isNew {
+            // One undo step for the whole new box, text and all.
+            editing.annotation.contents = text
+            editing.annotation.bounds = fittedBounds(for: text, in: editing.annotation)
+            editing.page.removeAnnotation(editing.annotation)
+            document.addAnnotation(editing.annotation, to: editing.page, actionName: "Add Text Box")
         } else {
-            // Grow or shrink the box to fit the text, keeping its top edge where it is.
-            let old = editing.annotation.bounds
-            let font = font(for: editing.annotation)
-            let needed = (text as NSString).boundingRect(
-                with: CGSize(width: old.width - 8, height: .greatestFiniteMagnitude),
-                options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: font], context: nil
-            ).height + 12
-            let height = max(needed.rounded(.up), minimumSize)
-            let bounds = CGRect(x: old.minX, y: old.maxY - height, width: old.width, height: height)
-            document.setText(text, bounds: bounds, of: editing.annotation, on: editing.page)
+            document.setText(text, bounds: fittedBounds(for: text, in: editing.annotation),
+                             of: editing.annotation, on: editing.page)
         }
         refresh()
         onTextEditingChanged?(false)
+    }
+
+    /// The box grown or shrunk to fit `text`, keeping its top edge where it is.
+    private func fittedBounds(for text: String, in annotation: PDFAnnotation) -> CGRect {
+        let old = annotation.bounds
+        let needed = (text as NSString).boundingRect(
+            with: CGSize(width: old.width - 8, height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: font(for: annotation)], context: nil
+        ).height + 12
+        let height = max(needed.rounded(.up), minimumSize)
+        return CGRect(x: old.minX, y: old.maxY - height, width: old.width, height: height)
+    }
+
+    // MARK: Keyboard
+
+    /// Makes room for the keyboard under the PDF and scrolls the box being typed in above it.
+    private func keyboardChanged(to screenFrame: CGRect?) {
+        guard let pdfView, let scrollView, let window = pdfView.window else { return }
+        var overlap: CGFloat = 0
+        if let screenFrame {
+            let keyboard = pdfView.convert(screenFrame, from: window.screen.coordinateSpace)
+            overlap = max(0, pdfView.bounds.maxY - keyboard.minY)
+        }
+        if editing == nil { overlap = 0 } // only while typing in a text box
+        scrollView.contentInset.bottom += overlap - keyboardInset
+        scrollView.verticalScrollIndicatorInsets.bottom += overlap - keyboardInset
+        keyboardInset = overlap
+        guard overlap > 0, let textView else { return }
+        let visibleBottom = pdfView.bounds.maxY - overlap - 16
+        let hidden = textView.frame.maxY - visibleBottom
+        if hidden > 0 {
+            // Scroll up just enough, without pushing the box's top edge off screen.
+            let shift = min(hidden, max(0, textView.frame.minY - 16))
+            scrollView.setContentOffset(CGPoint(x: scrollView.contentOffset.x, y: scrollView.contentOffset.y + shift), animated: true)
+        }
     }
 
     // MARK: Actions
@@ -336,9 +411,11 @@ final class ObjectEditor: NSObject {
     // MARK: Geometry
 
     /// The current page and the visible centre of the screen in that page's coordinates.
-    private func visibleCenter() -> (PDFPage, CGPoint)? {
+    private func visibleCenter() -> (PDFPage, CGPoint)? { visiblePoint(atFractionOfHeight: 0.5) }
+
+    private func visiblePoint(atFractionOfHeight fraction: CGFloat) -> (PDFPage, CGPoint)? {
         guard let pdfView, let page = pdfView.currentPage else { return nil }
-        let center = pdfView.convert(CGPoint(x: pdfView.bounds.midX, y: pdfView.bounds.midY), to: page)
+        let center = pdfView.convert(CGPoint(x: pdfView.bounds.midX, y: pdfView.bounds.minY + pdfView.bounds.height * fraction), to: page)
         let crop = page.bounds(for: .cropBox)
         return (page, CGPoint(x: min(max(center.x, crop.minX), crop.maxX), y: min(max(center.y, crop.minY), crop.maxY)))
     }
@@ -454,4 +531,11 @@ final class SelectionOverlay: UIView {
             handle.stroke()
         }
     }
+}
+
+/// The text view for typing in a text box. It keeps its own undo history while typing, so
+/// keystrokes don't end up on the notebook's undo list; the finished edit is one step there.
+private final class TextBoxTextView: UITextView {
+    private let typingUndo = UndoManager()
+    override var undoManager: UndoManager? { typingUndo }
 }

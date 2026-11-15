@@ -18,7 +18,11 @@ cracked screen and a passive (non-Bluetooth) stylus.
     it, which also saves straight away. The palette can be dragged to any edge or float; its position
     and tool are remembered, and it steps aside while a sheet, picker or prompt is open.
   - **Laser**: glowing red lines with a dot at the tip, for presenting. They fade away once the
-    screen has been left alone for 3 seconds and are never saved.
+    screen has been left alone for 3 seconds and are never saved. While pointing, holding still
+    doesn't select text and passing over a link doesn't follow it.
+- **Fits any window.** Every toolbar button is a 44-point target. In narrow windows (Split View,
+  Slide Over, Stage Manager) the title shortens and less-used buttons move into a More menu; Close
+  and the shield are always on the bar.
 - **Draw and hold for shapes.** Pause at the end of a stroke to snap it to a line, angle, triangle,
   rectangle, polygon, circle or ellipse (preview while holding, applied on lift). Undo once to get
   the freehand stroke back.
@@ -41,7 +45,8 @@ cracked screen and a passive (non-Bluetooth) stylus.
 - **Bookmarks** are the PDF's outline, so other readers list them too (and outlines that came with a
   PDF, such as a textbook's chapters, show up in the Bookmarks tab).
 - **Everything is undoable:** strokes, shapes, page add/delete/move/duplicate, bookmarks, text and
-  image edits.
+  image edits. Ink undo works even after its page has scrolled off screen, and a new text box is
+  one undo step however much was typed into it.
 - **Saving never rewrites your PDF.** NoteGuard appends its changes (ink, text boxes, images, and
   page or bookmark changes) to the end of the original file as an incremental update, the way
   Acrobat does, so the original bytes, layers and links stay exactly as they were. Each save

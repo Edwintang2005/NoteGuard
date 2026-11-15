@@ -8,7 +8,8 @@ private let shapeLog = Logger(subsystem: "NoteGuard", category: "Shapes")
 ///
 /// Draw a rough shape and keep the stylus/finger still for a moment at the end: a preview of the
 /// clean shape appears. Lift to replace the stroke with it, or keep moving to cancel. Undo once
-/// to get the freehand stroke back.
+/// to get the freehand stroke back. (The notebook records the undo steps: the stroke, then the
+/// shape, applied a moment later so the two are separate steps. See `nextActionName`.)
 final class ShapeAssist: NSObject {
     private weak var canvas: PKCanvasView?
     private var points: [CGPoint] = []
@@ -19,6 +20,14 @@ final class ShapeAssist: NSObject {
     private var pendingShape: RecognizedShape?
     private var strokeCountAtStart = 0
     private let preview = CAShapeLayer()
+    /// Set while the snapped shape is being put on the canvas, for the undo step it causes.
+    private var snapping = false
+
+    /// The undo action name for the drawing change happening right now, when it's a snap.
+    var currentActionName: String? { snapping ? "Shape" : nil }
+
+    /// A recognised stroke has ended and is waiting to be replaced by its shape.
+    var hasPendingShape: Bool { pendingShape != nil }
 
     private let holdDuration: TimeInterval = 0.5
     /// Movement under this (points) still counts as holding still.
@@ -72,9 +81,10 @@ final class ShapeAssist: NSObject {
         }
     }
 
-    /// Call from the canvas delegate's drawing-changed callback. Returns true if it replaced a stroke.
+    /// Puts the pending shape in place of the stroke just drawn. Call after the stroke's own
+    /// change has been recorded. Returns true if it replaced a stroke.
     @discardableResult
-    func drawingDidChange() -> Bool { applyPendingShape() }
+    func applyPendingShapeNow() -> Bool { applyPendingShape() }
 
     @discardableResult
     private func applyPendingShape() -> Bool {
@@ -89,19 +99,11 @@ final class ShapeAssist: NSObject {
         let shape = ShapeRecognizer.recognize(strokePoints) ?? preview
         shapeLog.debug("snapped to \(String(describing: shape), privacy: .public)")
 
-        let before = drawing
         drawing.strokes[drawing.strokes.count - 1] = shape.stroke(styledLike: freehand)
-        setDrawing(drawing, previous: before, actionName: "Shape")
+        snapping = true
+        canvas.drawing = drawing // the canvas delegate records this as the "Shape" undo step
+        snapping = false
         return true
-    }
-
-    private func setDrawing(_ drawing: PKDrawing, previous: PKDrawing, actionName: String) {
-        guard let canvas else { return }
-        canvas.undoManager?.registerUndo(withTarget: self) { assist in
-            assist.setDrawing(previous, previous: drawing, actionName: actionName)
-        }
-        canvas.undoManager?.setActionName(actionName)
-        canvas.drawing = drawing
     }
 
     // MARK: Hold detection
