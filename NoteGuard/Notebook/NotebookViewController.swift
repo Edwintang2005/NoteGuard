@@ -56,6 +56,8 @@ final class NotebookViewController: UIViewController {
     private var closeCompletions: [() -> Void] = []
     /// A "couldn't save" alert is on screen, so another failure doesn't stack a second one.
     private var isShowingSaveFailure = false
+    /// The open colour picker's delegate (the picker only holds it weakly).
+    private var colorPicker: ColorPickerSession?
     /// Screens presented over the notebook that haven't gone away yet (weak, so one that never
     /// appeared can't keep the palette hidden forever).
     private let coveringControllers = NSHashTable<UIViewController>.weakObjects()
@@ -157,6 +159,7 @@ final class NotebookViewController: UIViewController {
         toolPicker.addObserver(self)
 
         objectEditor.onTapElsewhere = { [weak self] point in self?.followLink(at: point) ?? false }
+        objectEditor.onChooseOtherColor = { [weak self] initial, apply in self?.chooseColor(initial: initial, then: apply) }
         objectEditor.onTextEditingChanged = { [weak self] editing in
             if !editing { self?.syncPalette() }
         }
@@ -330,7 +333,7 @@ final class NotebookViewController: UIViewController {
     private func setInk(_ drawing: PKDrawing, on page: PDFPage) {
         if let canvas = canvases[ObjectIdentifier(page)] {
             isSettingInk = true
-            canvas.drawing = drawing // saved through the canvas delegate
+            canvas.drawing = canvas.drawing.replacingStrokes(with: drawing) // saved through the canvas delegate
             isSettingInk = false
         } else {
             document.setDrawing(drawing, for: page)
@@ -464,6 +467,18 @@ final class NotebookViewController: UIViewController {
                 self.showSaveFailure(retry: { [weak self] in self?.saveNow() })
             }
         }
+    }
+
+    // MARK: Colours
+
+    /// The system colour picker, for "Other…" when recolouring ink or text.
+    private func chooseColor(initial: UIColor?, then apply: @escaping (UIColor) -> Void) {
+        let session = ColorPickerSession { [weak self] color in
+            apply(color)
+            self?.colorPicker = nil
+        }
+        colorPicker = session
+        present(session.makePicker(initial: initial), animated: true)
     }
 
     // MARK: Save failures
@@ -869,6 +884,7 @@ extension NotebookViewController: PDFPageOverlayViewProvider {
         canvases[key] = canvas
         shapeAssists[key] = ShapeAssist(canvas: canvas)
         let host = PageCanvasHost(canvas: canvas)
+        host.lasso.onChooseOtherColor = { [weak self] initial, apply in self?.chooseColor(initial: initial, then: apply) }
         host.lasso.onCommit = { [weak self, weak page] before, after, name in
             guard let self, let page else { return }
             registerInkUndo(before: before, after: after, page: page, actionName: name)

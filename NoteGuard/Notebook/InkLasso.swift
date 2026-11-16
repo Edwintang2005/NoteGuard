@@ -15,6 +15,8 @@ final class InkLassoView: UIView {
     weak var canvas: PKCanvasView?
     /// Called once per finished edit with the drawing before and after, for undo.
     var onCommit: ((_ before: PKDrawing, _ after: PKDrawing, _ actionName: String) -> Void)?
+    /// Asks for any colour (the system picker), starting from the selection's; calls back with it.
+    var onChooseOtherColor: ((_ initial: UIColor?, _ apply: @escaping (UIColor) -> Void) -> Void)?
 
     /// How far the page is magnified on screen, so handles and outlines stay a constant size.
     var magnification: CGFloat = 1 { didSet { updateLayers() } }
@@ -221,7 +223,9 @@ final class InkLassoView: UIView {
 
     private func setDrawing(_ drawing: PKDrawing) {
         isApplying = true
-        canvas?.drawing = drawing
+        // As an edit of the live drawing, so PencilKit can't bring back the old version (see
+        // `PKDrawing.replacingStrokes`).
+        if let canvas { canvas.drawing = canvas.drawing.replacingStrokes(with: drawing) }
         isApplying = false
     }
 
@@ -258,6 +262,30 @@ final class InkLassoView: UIView {
         refreshBounds()
         updateLayers()
         onCommit?(before, drawing, "Duplicate")
+    }
+
+    /// The selected strokes' colour, if they all share one.
+    private var selectionColor: UIColor? {
+        guard let canvas else { return nil }
+        let strokes = canvas.drawing.strokes
+        let colors = selected.filter { $0 < strokes.count }.map { strokes[$0].ink.color }
+        guard let first = colors.first, colors.allSatisfy({ $0.matches(first) }) else { return nil }
+        return first
+    }
+
+    /// Gives the selected strokes `color`, keeping each one's opacity (highlighters stay see-through).
+    private func recolorSelection(_ color: UIColor) {
+        guard let canvas, !selected.isEmpty else { return }
+        let before = canvas.drawing
+        var drawing = before
+        for index in selected where index < drawing.strokes.count {
+            let ink = drawing.strokes[index].ink
+            drawing.strokes[index].ink = PKInk(ink.inkType, color: color.withAlphaComponent(ink.color.cgColor.alpha))
+        }
+        guard drawing.strokes.map(\.ink.color) != before.strokes.map(\.ink.color) else { return }
+        setDrawing(drawing) // same strokes in the same order, so the selection still holds
+        updateLayers()
+        onCommit?(before, drawing, "Colour")
     }
 
     private func deleteSelection() {
@@ -347,6 +375,12 @@ extension InkLassoView: UIEditMenuInteractionDelegate {
                              suggestedActions: [UIMenuElement]) -> UIMenu? {
         guard !selected.isEmpty else { return nil }
         return UIMenu(children: [
+            ColorChoices.menu(current: selectionColor, pick: { [weak self] color in
+                self?.recolorSelection(color)
+            }, other: { [weak self] in
+                guard let self else { return }
+                onChooseOtherColor?(selectionColor) { [weak self] color in self?.recolorSelection(color) }
+            }),
             UIAction(title: "Duplicate", image: UIImage(systemName: "plus.square.on.square")) { [weak self] _ in
                 self?.duplicateSelection()
             },

@@ -33,6 +33,8 @@ final class ObjectEditor: NSObject {
 
     /// Told when text editing starts/ends, so the notebook can restore the tool palette afterwards.
     var onTextEditingChanged: ((Bool) -> Void)?
+    /// Asks for any colour (the system picker), starting from `initial`; calls back with it.
+    var onChooseOtherColor: ((_ initial: UIColor?, _ apply: @escaping (UIColor) -> Void) -> Void)?
     /// A tap that didn't land on a text box or image. Return true if it was handled (e.g. a link).
     var onTapElsewhere: ((CGPoint) -> Bool)?
 
@@ -478,6 +480,14 @@ extension ObjectEditor: UIEditMenuInteractionDelegate {
                     document.setFontSize(size, of: selection.annotation, on: selection.page)
                     refresh()
                 }
+            }))
+            let annotation = selection.annotation, page = selection.page
+            let recolor: (UIColor) -> Void = { [weak self] color in
+                self?.document.setFontColor(color, of: annotation, on: page)
+            }
+            items.append(ColorChoices.menu(title: "Text Colour", current: annotation.fontColor ?? .black, pick: recolor,
+                                           other: { [weak self] in
+                self?.onChooseOtherColor?(annotation.fontColor ?? .black, recolor)
             }))
         }
         items.append(UIAction(title: "Duplicate", image: UIImage(systemName: "plus.square.on.square")) { [weak self] _ in

@@ -47,6 +47,8 @@ cracked screen and a passive (non-Bluetooth) stylus.
 - **Everything is undoable:** strokes, shapes, page add/delete/move/duplicate, bookmarks, text and
   image edits. Ink undo works even after its page has scrolled off screen, and a new text box is
   one undo step however much was typed into it.
+- **Recolour.** Select ink with the lasso, or tap a text box, and pick a colour (the palette's
+  swatches or any colour from the picker). Highlighter ink keeps its transparency.
 - **Saving never rewrites your PDF.** NoteGuard appends its changes (ink, text boxes, images, and
   page or bookmark changes) to the end of the original file as an incremental update, the way
   Acrobat does, so the original bytes, layers and links stay exactly as they were. Each save
