@@ -337,6 +337,17 @@ extension NoteDocument {
         onAnnotationsChanged?(page)
     }
 
+    func setFontColor(_ color: UIColor, of annotation: PDFAnnotation, on page: PDFPage) {
+        let old = annotation.fontColor ?? .black
+        guard !old.matches(color) else { return }
+        annotation.fontColor = color
+        undoManager.registerUndo(withTarget: self) { document in
+            document.setFontColor(old, of: annotation, on: page)
+        }
+        undoManager.setActionName("Text Colour")
+        onAnnotationsChanged?(page)
+    }
+
     // MARK: Templates
 
     /// A single-page PDF of `page` with its handwriting flattened in: what "Save as Template" stores.

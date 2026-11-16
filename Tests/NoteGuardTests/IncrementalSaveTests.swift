@@ -55,6 +55,32 @@ struct IncrementalSaveTests {
         _ = await reopened.close()
     }
 
+    @Test func textBoxColourIsUndoableAndSaved() async throws {
+        let url = try makeNotebook(.blank)
+        let document = try await open(url)
+        let page = try #require(document.pdf.page(at: 0))
+        let box = TextBox.make(bounds: CGRect(x: 100, y: 600, width: 220, height: 40))
+        box.contents = "Colourful"
+        document.addAnnotation(box, to: page, actionName: "Add Text Box")
+        let red = UIColor(red: 0.9, green: 0.1, blue: 0.1, alpha: 1)
+        document.setFontColor(red, of: box, on: page)
+        #expect(document.undoManager.undoActionName == "Text Colour")
+        document.undoManager.undo()
+        #expect(box.fontColor?.matches(.black) == true)
+        document.undoManager.redo()
+        await save(document)
+        _ = await document.close()
+
+        let reopened = try await open(url)
+        let read = try #require(reopened.pdf.page(at: 0)?.annotations.first(where: TextBox.isTextBox))
+        // PDFKit reads the file's device RGB back through a colour-space conversion: close, not exact.
+        var (r, g, b, a): (CGFloat, CGFloat, CGFloat, CGFloat) = (0, 0, 0, 0)
+        #expect(read.fontColor?.getRed(&r, green: &g, blue: &b, alpha: &a) == true)
+        #expect(abs(r - 0.9) < 0.05 && abs(g - 0.1) < 0.05 && abs(b - 0.1) < 0.05,
+                "saved colour: \(String(describing: read.fontColor))")
+        _ = await reopened.close()
+    }
+
     @Test func addedMovedAndDeletedPagesAreSaved() async throws {
         let url = try makeNotebook(.lined)
         let document = try await open(url)

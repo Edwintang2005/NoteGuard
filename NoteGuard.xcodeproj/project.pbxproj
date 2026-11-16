@@ -10,6 +10,7 @@
 		039F4371ECAE04ABFC31BD2D /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4DFB0152B0B8E87B8953EFD4 /* AppDelegate.swift */; };
 		10F488160AA5E4B8780A3815 /* ContentStreamRewriter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6E52DAFD5056D8544FFBF86A /* ContentStreamRewriter.swift */; };
 		1986D9C8AD8D5D74BFBD6ABA /* Settings.bundle in Resources */ = {isa = PBXBuildFile; fileRef = E7248EEBE63C0B15B180EC70 /* Settings.bundle */; };
+		2B8F4BA0D8C04FFB10689E0B /* ColorChoices.swift in Sources */ = {isa = PBXBuildFile; fileRef = BAB46AA35E814A38FAA73F9D /* ColorChoices.swift */; };
 		2D98E0A622978A216921C4F3 /* IncrementalSaver.swift in Sources */ = {isa = PBXBuildFile; fileRef = 81B8E0194FBE4F5866C780B9 /* IncrementalSaver.swift */; };
 		2EC397C05F8647CB09E80E77 /* NotebookViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 56C3B3FE97EA0EB9F60CB5B8 /* NotebookViewController.swift */; };
 		3000D8B828E7DFC6AB543E4C /* InkLasso.swift in Sources */ = {isa = PBXBuildFile; fileRef = B626D4AD2CCB431B000C28C9 /* InkLasso.swift */; };
@@ -94,6 +95,7 @@
 		B564F915EDECDB033FE42AB2 /* TestSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TestSupport.swift; sourceTree = "<group>"; };
 		B626D4AD2CCB431B000C28C9 /* InkLasso.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InkLasso.swift; sourceTree = "<group>"; };
 		B9BE89E199BDD2404A11E000 /* PDFFile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PDFFile.swift; sourceTree = "<group>"; };
+		BAB46AA35E814A38FAA73F9D /* ColorChoices.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ColorChoices.swift; sourceTree = "<group>"; };
 		C34E373ADFEE3E3F7513AD89 /* MaskEditorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MaskEditorView.swift; sourceTree = "<group>"; };
 		C4B40B6D908FC10BC51CF022 /* ShieldWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShieldWindow.swift; sourceTree = "<group>"; };
 		C997332F3B41A10DE717285A /* DeadZoneTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeadZoneTests.swift; sourceTree = "<group>"; };
@@ -169,6 +171,7 @@
 		8576D84B7245A5184492B4C5 /* Notebook */ = {
 			isa = PBXGroup;
 			children = (
+				BAB46AA35E814A38FAA73F9D /* ColorChoices.swift */,
 				90D7BF018429D7B4CDEB8653 /* InkCanvasView.swift */,
 				B626D4AD2CCB431B000C28C9 /* InkLasso.swift */,
 				12984F0780C54D70F755D37B /* LaserPointer.swift */,
@@ -325,6 +328,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				039F4371ECAE04ABFC31BD2D /* AppDelegate.swift in Sources */,
+				2B8F4BA0D8C04FFB10689E0B /* ColorChoices.swift in Sources */,
 				10F488160AA5E4B8780A3815 /* ContentStreamRewriter.swift in Sources */,
 				E6975978166492C5FDB2FA4B /* DeadZone.swift in Sources */,
 				A10309FEBD251C47E1A2EA8E /* DocumentBrowserViewController.swift in Sources */,

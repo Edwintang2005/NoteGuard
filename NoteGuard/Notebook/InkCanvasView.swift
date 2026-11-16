@@ -40,3 +40,18 @@ private final class ForwardingUndoManager: UndoManager {
     override func undo() { target?.undo() }
     override func redo() { target?.redo() }
 }
+
+extension PKDrawing {
+    /// This drawing edited to hold exactly `other`'s strokes.
+    ///
+    /// PencilKit drawings merge like a shared document: each records which strokes it has seen
+    /// added and removed. A canvas folds every new stroke into the drawing it was working on, so
+    /// handing it an *older* copy of the drawing (say, the state before a stroke, for undo) brings
+    /// the removed stroke back with the next one. Editing the current drawing instead records the
+    /// removal, so it sticks. Always use this to put different ink on a live canvas.
+    func replacingStrokes(with other: PKDrawing) -> PKDrawing {
+        var edited = self
+        edited.strokes = other.strokes
+        return edited
+    }
+}
