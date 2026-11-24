@@ -45,7 +45,9 @@ struct NotebookToolbar: View {
         HStack(spacing: 2) { content() }
             .padding(.horizontal, 8)
             .padding(.vertical, 2)
-            .glassEffect(.regular, in: .capsule)
+            // The glass is a separate layer behind the buttons, not the bar itself: a menu opened from
+            // a button inside a glass view morphs out of that view, which hid the whole toolbar.
+            .background { Capsule().fill(.clear).glassEffect(.regular, in: .capsule) }
             .fixedSize()
     }
 

@@ -128,9 +128,14 @@ Signing (team `3L8Q3U3WY3`, bundle `com.NoteGuard.app`) lives in `project.yml`.
    its own build numbers on these. The workflow's `manifest.json` lives in
    `NoteGuard.xcodeproj/xcshareddata/xcodecloud/` and is written by Xcode when the workflow is created.
 4. The build lands in **TestFlight → Internal Testing** and installs via the TestFlight app.
+5. **App Store**: in App Store Connect, add the tested TestFlight build to the app version and
+   submit it for review. The listing text, review notes, privacy answers and screenshot list are
+   in [`docs/AppStore.md`](docs/AppStore.md); the privacy policy to host is
+   [`docs/PrivacyPolicy.md`](docs/PrivacyPolicy.md).
 
-For a manual upload instead: Product → Archive (destination "Any iOS Device"), then Organizer →
-Distribute App → TestFlight & App Store. Bump `CURRENT_PROJECT_VERSION` in `project.yml` first.
+The version users see is `MARKETING_VERSION` in `project.yml` (1.0); raise it for each App Store
+release. For a manual upload instead: Product → Archive (destination "Any iOS Device"), then
+Organizer → Distribute App → TestFlight & App Store. Bump `CURRENT_PROJECT_VERSION` first.
 
 ## Install on your iPad directly
 

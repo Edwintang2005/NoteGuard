@@ -107,9 +107,21 @@ nonisolated enum PDFSerializer {
         case let .bool(flag): out += Array((flag ? "true" : "false").utf8)
         case let .number(text): out += Array(text.utf8)
         case let .string(bytes):
-            out.append(UInt8(ascii: "<"))
-            for byte in bytes { out += Array(String(format: "%02X", byte).utf8) }
-            out.append(UInt8(ascii: ">"))
+            // Plain printable text (such as the base64 ink and image data, which is most of what
+            // NoteGuard writes) goes in as a literal string, half the size of hex.
+            if bytes.allSatisfy(isPlainLiteralByte) {
+                out.append(UInt8(ascii: "("))
+                out += bytes
+                out.append(UInt8(ascii: ")"))
+            } else {
+                out.append(UInt8(ascii: "<"))
+                out.reserveCapacity(out.count + bytes.count * 2 + 1)
+                for byte in bytes {
+                    out.append(hexDigits[Int(byte >> 4)])
+                    out.append(hexDigits[Int(byte & 0x0F)])
+                }
+                out.append(UInt8(ascii: ">"))
+            }
         case let .name(name): out += Array(nameToken(name).utf8)
         case let .array(items):
             out.append(UInt8(ascii: "["))
@@ -141,6 +153,13 @@ nonisolated enum PDFSerializer {
             out.append(0x0A)
         }
         out += Array(">>".utf8)
+    }
+
+    private static let hexDigits = Array("0123456789ABCDEF".utf8)
+
+    /// Printable ASCII that needs no escaping inside `( )`.
+    private static func isPlainLiteralByte(_ byte: UInt8) -> Bool {
+        byte >= 0x20 && byte < 0x7F && byte != UInt8(ascii: "(") && byte != UInt8(ascii: ")") && byte != UInt8(ascii: "\\")
     }
 
     static func nameToken(_ name: String) -> String {
