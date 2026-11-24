@@ -35,6 +35,7 @@
 		C08809FF3A786B69E0B777AE /* PageCanvasHost.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4829E8D288D3971584390654 /* PageCanvasHost.swift */; };
 		C291332BBCA02BEE637FAB1F /* ShapeRecognizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3FFFD078F28ECF1472D138A6 /* ShapeRecognizer.swift */; };
 		D152359DD2D04402D54D07A7 /* ShapeRecognizerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C7D2FE4D62C5CE376F6646 /* ShapeRecognizerTests.swift */; };
+		D19C9C2B279A4EA44BE2DD4C /* ScreenshotFixtures.swift in Sources */ = {isa = PBXBuildFile; fileRef = FBE3AD585C639E61E7B63022 /* ScreenshotFixtures.swift */; };
 		D2F73F3E1076CEAAFF8BFD9D /* TestSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = B564F915EDECDB033FE42AB2 /* TestSupport.swift */; };
 		D994DF1C318CEBE0337C5690 /* PDFSyntax.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7950307A03EFBC23789F1678 /* PDFSyntax.swift */; };
 		DDF0A6ABC6489F048BD4B32E /* DeadZoneTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C997332F3B41A10DE717285A /* DeadZoneTests.swift */; };
@@ -105,6 +106,7 @@
 		E983402ED7CA11BB9191C67E /* ObjectEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ObjectEditor.swift; sourceTree = "<group>"; };
 		F797E86FC18A173AF0AF2F5F /* IncrementalSaveTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IncrementalSaveTests.swift; sourceTree = "<group>"; };
 		F8E3CC20480C19CB965273F2 /* InkAndTemplateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InkAndTemplateTests.swift; sourceTree = "<group>"; };
+		FBE3AD585C639E61E7B63022 /* ScreenshotFixtures.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenshotFixtures.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
@@ -117,6 +119,7 @@
 				F8E3CC20480C19CB965273F2 /* InkAndTemplateTests.swift */,
 				6BBD750DAD780F7F07974F06 /* LayeredPDFTests.swift */,
 				604607C3216A2A7E00C6B1BD /* NoteDocumentTests.swift */,
+				FBE3AD585C639E61E7B63022 /* ScreenshotFixtures.swift */,
 				A1C7D2FE4D62C5CE376F6646 /* ShapeRecognizerTests.swift */,
 				B564F915EDECDB033FE42AB2 /* TestSupport.swift */,
 			);
@@ -370,6 +373,7 @@
 				A031AFF3A758F3F9C9D38E41 /* InkAndTemplateTests.swift in Sources */,
 				FB1074AA4AB12E26F73A6293 /* LayeredPDFTests.swift in Sources */,
 				74C6AF2599529B33016195CE /* NoteDocumentTests.swift in Sources */,
+				D19C9C2B279A4EA44BE2DD4C /* ScreenshotFixtures.swift in Sources */,
 				D152359DD2D04402D54D07A7 /* ShapeRecognizerTests.swift in Sources */,
 				D2F73F3E1076CEAAFF8BFD9D /* TestSupport.swift in Sources */,
 			);

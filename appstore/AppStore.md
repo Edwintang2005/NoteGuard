@@ -21,10 +21,13 @@ To do in App Store Connect / outside the code:
 - [ ] **Create the app record**: My Apps → + → New App. Platform iOS, bundle ID
       `com.NoteGuard.app`, SKU e.g. `noteguard-ios`, primary language English (Australia).
       Check the name "NoteGuard" is free; if not, use "NoteGuard: PDF Notes" or similar.
-- [ ] **Host the privacy policy** (`docs/PrivacyPolicy.md`) at a public URL, e.g. GitHub Pages on
-      this repository or your own site, and enter it under App Privacy → Privacy Policy URL.
-- [ ] **Support URL**: a page or email link people can use for help (required).
-- [ ] **Screenshots**: at least one set of 13-inch iPad screenshots (see §6).
+- [ ] **Turn on GitHub Pages** (once): repository Settings → Pages → Build and deployment →
+      Source "Deploy from a branch", branch `main`, folder `/docs`, Save. The site is in `docs/`.
+- [ ] **URLs** for App Store Connect (live once Pages is on):
+      - Privacy Policy URL (App Privacy): `https://edwintang2005.github.io/NoteGuard/privacy.html`
+      - Support URL (version page): `https://edwintang2005.github.io/NoteGuard/support.html`
+      - Marketing URL (optional): `https://edwintang2005.github.io/NoteGuard/`
+- [ ] **Screenshots**: upload the five in `appstore/screenshots/` to the iPad 12.9"/13" slot (§6).
 - [ ] **App Privacy questionnaire**: answer "No, we do not collect data from this app" (§4).
 - [ ] **Age rating**: answer "None" to every question → 4+ (§5).
 - [ ] **Pricing and availability**: choose price and countries.
@@ -87,7 +90,7 @@ pdf,annotate,handwriting,notes,stylus,markup,lecture,slides,cracked screen,laser
 
 **What's New** (version 1.0): `First release.`
 
-**Copyright**: `2026 <your name or company>`
+**Copyright**: `2026 Edwin Tang`
 
 ## 3. App Review notes
 
@@ -115,21 +118,24 @@ Safari), no user-generated content shared between users, and no purchases. Resul
 
 ## 6. Screenshots
 
-Required: 13-inch iPad, 2064 × 2752 (portrait) or 2752 × 2064 (landscape), 1–10 images. Apple
-scales these for smaller iPads. The iPad Pro 13-inch simulator and a 13-inch iPad both capture at
-exactly this size. Real handwriting with your stylus will look far better than anything drawn
-in the simulator, so capture these on your iPad.
+Ready to upload: `appstore/screenshots/`, five 2064 × 2752 portrait PNGs (an accepted iPad
+12.9"/13" size), captured from the iPad Pro 13-inch simulator with a clean 9:41 status bar. Upload
+them in this order:
 
-Suggested set, in order:
+1. `01-write-on-pdfs.png`: lecture slides with highlights and handwritten notes, pen tools open.
+   Caption: *Write on any PDF, right where it lives*.
+2. `02-lasso-recolour.png`: a lasso selection with the Colour menu. Caption: *Move, resize and
+   recolour your handwriting*.
+3. `03-pages-and-notes.png`: the page sidebar and a page of handwritten notes. Caption: *Pages,
+   templates and bookmarks*.
+4. `04-mask-cracked-screen.png`: the zone editor masking off part of the screen. Caption:
+   *Cracked screen? Mask it off*.
+5. `05-files-browser.png`: the file browser with a few notebooks. Caption: *Works with Files,
+   iCloud Drive and more*.
 
-1. **Lecture slides with handwritten notes** and the pen palette open. Caption: *Write on any PDF,
-   right where it lives*.
-2. **Lasso selection being resized or recoloured.** Caption: *Move, resize and recolour your handwriting*.
-3. **Page sidebar open** with thumbnails and a template page added. Caption: *Pages, templates and
-   bookmarks*.
-4. **Laser pointer** trail over a slide. Caption: *Present with a laser pointer*.
-5. **Zone editor** masking off part of the screen. Caption: *Cracked screen? Mask it off*.
-6. **File browser** with a few notebooks. Caption: *Works with Files, iCloud Drive and more*.
+The sample notebooks come from `Tests/NoteGuardTests/ScreenshotFixtures.swift`, which is off by
+default. To regenerate them on the iPad Pro 13-inch simulator, run the command in that file's
+header, then capture with `xcrun simctl io booted screenshot <file>.png`.
 
-Turn off the shield tint (shield menu → Show zones & blocked touches) for shots 1–4 and 6, so the red zone overlay
-isn't in them.
+The laser pointer isn't in this set: the simulator's synthetic touches don't draw its trail. A
+sixth shot taken on your iPad with the stylus (laser trail over a slide) would round the set out.
