@@ -100,6 +100,8 @@ space), so they stay on the crack through rotation, Split View and Stage Manager
 | `NoteGuard/Notebook/` | Notebook editor: PDF view, per-page PencilKit canvases, toolbar, page sidebar, Select tool, shape snapping |
 | `Tests/NoteGuardTests/` | Unit tests (Swift Testing): shapes, zones, save/reopen, undo, templates, vector-ink accuracy, save speed |
 | `tools/make_icon.swift` | Draws the app icon (`make icon`) |
+| `docs/` | Public website on GitHub Pages: home, support and privacy policy |
+| `appstore/` | App Store listing text, review notes, screenshots |
 | `NoteGuard/Shield/` | Dead-zone model, shield window, shield menu |
 | `NoteGuard/ZoneEditor/` | Full-screen zone editor (freehand / rectangle / ellipse) |
 | `NoteGuard/Assets.xcassets` | App icon (1024px, no alpha) |
@@ -130,8 +132,9 @@ Signing (team `3L8Q3U3WY3`, bundle `com.NoteGuard.app`) lives in `project.yml`.
 4. The build lands in **TestFlight → Internal Testing** and installs via the TestFlight app.
 5. **App Store**: in App Store Connect, add the tested TestFlight build to the app version and
    submit it for review. The listing text, review notes, privacy answers and screenshot list are
-   in [`docs/AppStore.md`](docs/AppStore.md); the privacy policy to host is
-   [`docs/PrivacyPolicy.md`](docs/PrivacyPolicy.md).
+   in [`appstore/AppStore.md`](appstore/AppStore.md) and the screenshots in `appstore/screenshots/`.
+   The public site (home, support, privacy policy) is in `docs/` and served by GitHub Pages at
+   https://edwintang2005.github.io/NoteGuard/.
 
 The version users see is `MARKETING_VERSION` in `project.yml` (1.0); raise it for each App Store
 release. For a manual upload instead: Product → Archive (destination "Any iOS Device"), then
