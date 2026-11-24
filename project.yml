@@ -44,12 +44,15 @@ targets:
         DEVELOPMENT_TEAM: 3L8Q3U3WY3
         # Xcode Cloud stamps its own build number on the archives it uploads; this value is
         # what local/manual archives use. Keep it monotonic.
-        MARKETING_VERSION: "0.1"
+        MARKETING_VERSION: "1.0"
         CURRENT_PROJECT_VERSION: "1"
     info:
       path: NoteGuard/Info.plist
       properties:
         CFBundleDisplayName: NoteGuard
+        # From the build settings above, so a version bump in this file actually ships.
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         # Only Apple's standard HTTPS/file encryption is used, so no export-compliance paperwork.
         ITSAppUsesNonExemptEncryption: false
         UILaunchScreen: {}
