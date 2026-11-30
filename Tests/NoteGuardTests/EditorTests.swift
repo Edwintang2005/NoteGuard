@@ -33,8 +33,12 @@ struct EditorTests {
         let actions = NotebookActions(
             close: {}, undo: {}, redo: {}, rename: {}, share: {}, print: {}, insertTextBox: {},
             insertPhoto: {}, insertImageFile: {}, addPage: { _ in }, duplicatePage: {}, toggleBookmark: {},
-            saveTemplate: {}, deleteTemplate: { _ in }, deletePage: {}, toggleSidebar: {}, editZones: {})
+            saveTemplate: {}, deleteTemplate: { _ in }, deletePage: {}, toggleSidebar: {}, editZones: {},
+            goToPage: {}, find: {})
         let chrome = NotebookChrome(title: "A rather long lecture title, week 11 — revision notes.pdf")
+        // The widest page counter a long deck shows.
+        chrome.pageNumber = 888
+        chrome.pageCount = 888
         let host = UIHostingController(rootView: NotebookToolbar(chrome: chrome, store: DeadZoneStore(), actions: actions))
         let size = host.sizeThatFits(in: CGSize(width: width, height: 200))
         #expect(size.width <= width + 0.5, "needs \(size.width) of \(width) points")

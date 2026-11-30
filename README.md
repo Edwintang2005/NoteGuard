@@ -43,6 +43,14 @@ cracked screen and a passive (non-Bluetooth) stylus.
   including "one at a time" pop-up groups and links that change several layers in a row.
 - **Links and text.** In hand mode, tap a link to follow it: internal links jump to their page, web
   links open in the browser. Long-press text in the PDF to select and copy it.
+- **Find and go to page.** The magnifying glass (or ⌘F) opens the system find bar: matches are
+  highlighted and you step through them. The page counter in the bar ("12 / 36") jumps to a page.
+- **Picks up where you left off.** Each notebook reopens on the page (and spot) you were reading,
+  remembered on this iPad for the last few hundred notebooks, and kept through renames and app updates.
+- **Palm rest.** For passive styluses, which can't tell a resting hand from a pen: long-press the
+  pen button (or use the hand in the pen palette) to turn on a band along the bottom where touches
+  are ignored while the pen is out. Drag its handle to make it taller or shorter; a wide touch such
+  as a palm can't move it.
 - **Bookmarks** are the PDF's outline, so other readers list them too (and outlines that came with a
   PDF, such as a textbook's chapters, show up in the Bookmarks tab).
 - **Everything is undoable:** strokes, shapes, page add/delete/move/duplicate, bookmarks, text and
