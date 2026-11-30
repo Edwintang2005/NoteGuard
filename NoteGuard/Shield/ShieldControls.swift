@@ -34,36 +34,72 @@ enum ZoneEditorPresenter {
         presenter.present(alert, animated: true)
     }
 
-    /// A menu for UIKit bars. With no masked areas it offers only to set one up.
-    static func makeMenu(presentingFrom presenter: UIViewController) -> UIMenu {
-        UIMenu(children: [
-            UIDeferredMenuElement.uncached { [weak presenter] completion in
-                let store = DeadZoneStore.shared
-                guard !store.shapes.isEmpty else {
-                    completion([
-                        UIAction(title: "Mask Off Part of the Screen…", image: UIImage(systemName: "square.dashed")) { _ in
-                            if let presenter { present(from: presenter) }
-                        },
-                    ])
-                    return
-                }
-                completion([
-                    UIAction(title: "Shield on", state: store.isEnabled ? .on : .off) { _ in
-                        store.isEnabled.toggle()
-                    },
-                    UIAction(title: "Show zones & blocked touches", state: store.showsZones ? .on : .off) { _ in
-                        store.showsZones.toggle()
-                    },
-                    UIAction(title: "Edit dead zones…", image: UIImage(systemName: "square.dashed")) { _ in
+    /// The shield's settings as a small sheet. Used by the Files browser, whose bar buttons can't
+    /// show menus: the browser runs in another process and only passes on plain taps.
+    static func presentSettings(from presenter: UIViewController) {
+        var top = presenter
+        while let next = top.presentedViewController { top = next }
+        let host = UIHostingController(rootView: AnyView(EmptyView()))
+        host.rootView = AnyView(
+            ShieldSettingsView(
+                onEditZones: { [weak host, weak presenter] in
+                    host?.dismiss(animated: true) {
                         if let presenter { present(from: presenter) }
-                    },
-                    UIAction(title: "Reset blocked counter (\(store.blockedCount))",
-                             image: UIImage(systemName: "arrow.counterclockwise")) { _ in
-                        store.resetBlockedCount()
-                    },
-                ])
-            },
-        ])
+                    }
+                },
+                onDone: { [weak host] in host?.dismiss(animated: true) })
+            .environmentObject(DeadZoneStore.shared)
+        )
+        host.modalPresentationStyle = .formSheet
+        host.preferredContentSize = CGSize(width: 520, height: 480)
+        top.present(host, animated: true)
+    }
+}
+
+/// The shield's settings in a sheet: on/off, whether zones are drawn, the zone editor, and the
+/// blocked-touch counter. With nothing masked yet it explains the feature and offers to set it up.
+struct ShieldSettingsView: View {
+    @EnvironmentObject private var store: DeadZoneStore
+    let onEditZones: () -> Void
+    let onDone: () -> Void
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if store.shapes.isEmpty {
+                    Section {
+                        Text("If a crack or damaged area registers touches you didn't make, mask it off and NoteGuard ignores touches that start there. The rest of the screen works as normal.")
+                            .foregroundStyle(.secondary)
+                        Button("Mask Off Part of the Screen…", systemImage: "square.dashed", action: onEditZones)
+                    }
+                } else {
+                    Section {
+                        Toggle("Shield On", isOn: $store.isEnabled)
+                        Toggle("Show Zones & Blocked Touches", isOn: $store.showsZones)
+                    } footer: {
+                        Text(store.isEnabled
+                             ? "Touches that start inside a masked area are ignored."
+                             : "The shield is off: every part of the screen takes touches.")
+                    }
+                    Section {
+                        Button("Edit Dead Zones…", systemImage: "square.dashed", action: onEditZones)
+                    }
+                    Section {
+                        LabeledContent("Blocked Touches", value: "\(store.blockedCount)")
+                            .monospacedDigit()
+                        Button("Reset Counter", systemImage: "arrow.counterclockwise") { store.resetBlockedCount() }
+                            .disabled(store.blockedCount == 0)
+                    }
+                }
+            }
+            .navigationTitle("Touch Shield")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done", action: onDone)
+                }
+            }
+        }
     }
 }
 

@@ -16,8 +16,12 @@ final class DocumentBrowserViewController: UIDocumentBrowserViewController, UIDo
         allowsPickingMultipleItems = false
         additionalTrailingNavigationBarButtonItems = [
             {
-                let item = UIBarButtonItem(image: UIImage(systemName: "shield"), primaryAction: nil,
-                                           menu: ZoneEditorPresenter.makeMenu(presentingFrom: self))
+                // A plain tap action, not a menu: this bar belongs to the Files browser, which runs
+                // in another process and never opens menus attached to the app's extra buttons.
+                let item = UIBarButtonItem(image: UIImage(systemName: "shield"), primaryAction: UIAction { [weak self] _ in
+                    guard let self else { return }
+                    ZoneEditorPresenter.presentSettings(from: self)
+                })
                 item.accessibilityLabel = "Touch shield"
                 return item
             }(),

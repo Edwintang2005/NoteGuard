@@ -44,8 +44,8 @@ targets:
         DEVELOPMENT_TEAM: 3L8Q3U3WY3
         # Xcode Cloud stamps its own build number on the archives it uploads; this value is
         # what local/manual archives use. Keep it monotonic.
-        MARKETING_VERSION: "1.0"
-        CURRENT_PROJECT_VERSION: "1"
+        MARKETING_VERSION: "1.0.1"
+        CURRENT_PROJECT_VERSION: "2"
     info:
       path: NoteGuard/Info.plist
       properties:

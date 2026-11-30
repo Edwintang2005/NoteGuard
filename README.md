@@ -136,7 +136,7 @@ Signing (team `3L8Q3U3WY3`, bundle `com.NoteGuard.app`) lives in `project.yml`.
    The public site (home, support, privacy policy) is in `docs/` and served by GitHub Pages at
    https://edwintang2005.github.io/NoteGuard/.
 
-The version users see is `MARKETING_VERSION` in `project.yml` (1.0); raise it for each App Store
+The version users see is `MARKETING_VERSION` in `project.yml` (1.0.1); raise it for each App Store
 release. For a manual upload instead: Product → Archive (destination "Any iOS Device"), then
 Organizer → Distribute App → TestFlight & App Store. Bump `CURRENT_PROJECT_VERSION` first.
 

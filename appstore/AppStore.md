@@ -7,7 +7,7 @@ Field lengths are checked against Apple's limits.
 
 Done in the code (this repository):
 
-- [x] Version 1.0 (`MARKETING_VERSION` in `project.yml`, now actually used by `Info.plist`). Xcode
+- [x] Version 1.0.1 (`MARKETING_VERSION` in `project.yml`, used by `Info.plist`). Xcode
       Cloud stamps its own build numbers.
 - [x] App icon: 1024 × 1024, no transparency.
 - [x] Privacy manifest (`PrivacyInfo.xcprivacy`): no tracking, no data collected, UserDefaults
@@ -89,6 +89,10 @@ pdf,annotate,handwriting,notes,stylus,markup,lecture,slides,cracked screen,laser
 > No account, no tracking and no data collection. Your files stay wherever you keep them.
 
 **What's New** (version 1.0): `First release.`
+
+**What's New** (version 1.0.1):
+
+> The shield button in the file browser now opens the Touch Shield settings: turn the shield on or off, show or hide masked areas, and edit them.
 
 **Copyright**: `2026 Edwin Tang`
 
