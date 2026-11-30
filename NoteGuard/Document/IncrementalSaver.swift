@@ -31,6 +31,8 @@ nonisolated struct IncrementalSaver {
         /// Original page object number → loaded text boxes and images that couldn't be paired
         /// with an entry (see `AnnotationRole.unpaired`), with how they looked when loaded.
         let unpaired: [Int: [(PDFAnnotation, Signature)]]
+        /// Bookmarks as loaded, by identity, with the dictionary each came from.
+        let outlineItems: [ObjectIdentifier: OriginalOutlineItem]
 
         init?(bytes: [UInt8], pdf: PDFDocument) {
             guard let file = try? PDFFile(bytes: bytes), !file.isEncrypted, file.rootReference != nil else { return nil }
@@ -57,6 +59,35 @@ nonisolated struct IncrementalSaver {
             self.cgPageNumbers = cgPageNumbers
             self.roles = roles
             self.unpaired = unpaired
+            outlineItems = Self.matchOutline(pdf.outlineRoot, file: file)
+        }
+
+        /// Pairs PDFKit's bookmarks with the outline dictionaries in the file by walking both trees
+        /// in step. A level whose item count doesn't match is left unpaired (written afresh).
+        private static func matchOutline(_ root: PDFOutline?, file: PDFFile) -> [ObjectIdentifier: OriginalOutlineItem] {
+            guard let root, let catalog = file.rootReference.flatMap({ file.resolvedDictionary(.reference($0.0, $0.1)) }),
+                  let outlines = file.resolvedDictionary(catalog["Outlines"]) else { return [:] }
+            var result: [ObjectIdentifier: OriginalOutlineItem] = [:]
+            var visited = 0
+            func walk(_ node: PDFOutline, _ dictionary: PDFDictionary, depth: Int) {
+                guard depth < 64 else { return }
+                var chain: [PDFDictionary] = []
+                var next = dictionary["First"]
+                while let current = file.resolvedDictionary(next), chain.count <= node.numberOfChildren, visited < 100_000 {
+                    chain.append(current)
+                    visited += 1
+                    next = current["Next"]
+                }
+                guard chain.count == node.numberOfChildren else { return }
+                for (index, dict) in chain.enumerated() {
+                    guard let child = node.child(at: index) else { continue }
+                    result[ObjectIdentifier(child)] = OriginalOutlineItem(child)
+                        .with(dictionary: dict)
+                    walk(child, dict, depth: depth + 1)
+                }
+            }
+            walk(root, outlines, depth: 0)
+            return result
         }
 
         /// Works out which of a page's original annotations NoteGuard loaded into the editor (and so
@@ -114,6 +145,41 @@ nonisolated struct IncrementalSaver {
         }
     }
 
+    /// A bookmark as it was loaded, to tell whether it has been changed since.
+    struct OriginalOutlineItem {
+        /// Held so the identity used as its key stays unique.
+        let item: PDFOutline
+        var dictionary = PDFDictionary()
+        let label: String?
+        let page: PDFPage?
+        let point: CGPoint?
+
+        init(_ item: PDFOutline) {
+            self.item = item
+            label = item.label
+            page = item.destination?.page
+            point = item.destination?.point
+        }
+
+        func with(dictionary: PDFDictionary) -> Self {
+            var copy = self
+            copy.dictionary = dictionary
+            return copy
+        }
+
+        /// Whether `item` still goes where it went when loaded.
+        func hasSameTarget(as item: PDFOutline) -> Bool {
+            guard item.destination?.page === page else { return false }
+            switch (item.destination?.point, point) {
+            case (nil, nil): return true
+            case let (a?, b?):
+                func same(_ x: CGFloat, _ y: CGFloat) -> Bool { (!x.isFinite && !y.isFinite) || abs(x - y) < 0.01 }
+                return same(a.x, b.x) && same(a.y, b.y)
+            default: return false
+            }
+        }
+    }
+
     /// What an entry of an original page's /Annots array is to NoteGuard.
     enum AnnotationRole {
         /// Not NoteGuard's to change (links, form fields, unreadable ink): always kept as it was.
@@ -163,12 +229,16 @@ nonisolated struct IncrementalSaver {
     /// an autosave only redraws pages whose ink changed since the last save.
     let inkRevisions: [ObjectIdentifier: Int]
     let inkCache: InkSaveCache?
+    /// Duplicated page → the page it was copied from (see `NoteDocument.duplicate`).
+    let duplicateSources: [ObjectIdentifier: PDFPage]
 
     private var writer: UpdateWriter
 
     init(baseline: Baseline, pdf: PDFDocument, drawings: [ObjectIdentifier: PKDrawing],
          editedInk: Set<ObjectIdentifier>, outlineChanged: Bool,
-         inkRevisions: [ObjectIdentifier: Int] = [:], inkCache: InkSaveCache? = nil) {
+         inkRevisions: [ObjectIdentifier: Int] = [:], inkCache: InkSaveCache? = nil,
+         duplicateSources: [ObjectIdentifier: PDFPage] = [:]) {
+        self.duplicateSources = duplicateSources
         self.baseline = baseline
         self.pdf = pdf
         self.drawings = drawings
@@ -263,6 +333,20 @@ nonisolated struct IncrementalSaver {
         var changed = false
         var keptLive = Set<ObjectIdentifier>()
 
+        if original == nil, let source = duplicatedOriginal(of: page) {
+            // A duplicate of an original page: copies of its links and other apps' annotations
+            // (NoteGuard's own come from the live page below).
+            let entries = baseline.file.resolve(source.dictionary["Annots"])?.arrayValue ?? []
+            let roles = baseline.roles[source.number] ?? []
+            for (i, role) in roles.enumerated() where i < entries.count && role.isForeign {
+                guard var dict = baseline.file.resolvedDictionary(entries[i]) else { continue }
+                dict["P"] = pageRef
+                dict["Popup"] = nil
+                annots.append(writer.add(.dictionary(dict)))
+                changed = true
+            }
+        }
+
         if let original {
             let entries = baseline.file.resolve(original.dictionary["Annots"])?.arrayValue ?? []
             let roles = baseline.roles[original.number] ?? []
@@ -312,6 +396,26 @@ nonisolated struct IncrementalSaver {
             changed = true
         }
         return (annots, changed)
+    }
+
+    /// The original page a new page was duplicated from, if it was.
+    private func duplicatedOriginal(of page: PDFPage) -> PDFFile.Page? {
+        var number: Int?
+        // Follow copies of copies back to a page from the file.
+        var current = page
+        for _ in 0..<64 {
+            guard let source = duplicateSources[ObjectIdentifier(current)] else { break }
+            if let (original, _) = baseline.pageNumbers[ObjectIdentifier(source)] {
+                number = original
+                break
+            }
+            current = source
+        }
+        if number == nil, let cgPage = page.pageRef {
+            number = baseline.cgPageNumbers[OpaquePointer(Unmanaged.passUnretained(cgPage).toOpaque())]?.0
+        }
+        guard let number else { return nil }
+        return baseline.pages.first { $0.number == number }
     }
 
     private func baseAnnotation(subtype: String, rect: CGRect, pageRef: PDFValue) -> PDFDictionary {
@@ -397,9 +501,8 @@ nonisolated struct IncrementalSaver {
     /// A page added in NoteGuard (from a template, another PDF, or a duplicate).
     private mutating func newPageDictionary(for page: PDFPage, parent: PDFValue) throws -> PDFDictionary {
         guard let cgPage = page.pageRef else { throw SaveError.unsupported("page without content") }
-        let key = OpaquePointer(Unmanaged.passUnretained(cgPage).toOpaque())
         // A duplicate of an original page shares its content and resources.
-        if let (number, _) = baseline.cgPageNumbers[key], let original = baseline.pages.first(where: { $0.number == number }) {
+        if let original = duplicatedOriginal(of: page) {
             var dict = original.dictionary
             for (key, value) in original.inherited.entries where dict[key] == nil { dict[key] = value }
             dict["Parent"] = parent
@@ -446,13 +549,24 @@ nonisolated struct IncrementalSaver {
         }
         var total = 0
         for (index, (item, number)) in items.enumerated() {
-            var dict = PDFDictionary([
-                ("Title", .text(item.label ?? "Untitled")),
-                ("Parent", .reference(parent, 0)),
-            ])
+            var dict = PDFDictionary([("Title", .text(item.label ?? "Untitled"))])
+            var keepsTarget = false
+            if let original = baseline.outlineItems[ObjectIdentifier(item)], original.item === item {
+                // A bookmark from the file: keep everything it had (colour, style, named
+                // destinations, other kinds of action), updating only what was edited.
+                dict = original.dictionary
+                for key in ["Parent", "Prev", "Next", "First", "Last", "Count"] { dict[key] = nil }
+                if item.label != original.label { dict["Title"] = .text(item.label ?? "Untitled") }
+                let pageStillThere = original.page.map { refs[ObjectIdentifier($0)] != nil } ?? true
+                keepsTarget = original.hasSameTarget(as: item) && pageStillThere
+                if !keepsTarget { for key in ["Dest", "A", "SD"] { dict[key] = nil } }
+            }
+            dict["Parent"] = .reference(parent, 0)
             if index > 0 { dict["Prev"] = .reference(items[index - 1].1, 0) }
             if index + 1 < items.count { dict["Next"] = .reference(items[index + 1].1, 0) }
-            if let destination = item.destination, let page = destination.page, let pageRef = refs[ObjectIdentifier(page)] {
+            if keepsTarget {
+                // Kept as it was.
+            } else if let destination = item.destination, let page = destination.page, let pageRef = refs[ObjectIdentifier(page)] {
                 let point = destination.point
                 let top: PDFValue = point.y.isFinite && point.y < 1e6 ? .number(Double(point.y)) : .null
                 let left: PDFValue = point.x.isFinite && point.x < 1e6 ? .number(Double(point.x)) : .null
@@ -541,7 +655,7 @@ nonisolated struct UpdateWriter {
     mutating func importDictionary(_ dict: CGPDFDictionaryRef, depth: Int = 0) -> PDFValue {
         var entries: [(String, CGPDFObjectRef)] = []
         CGPDFDictionaryApplyBlock(dict, { key, object, _ in
-            entries.append((String(cString: key), object))
+            entries.append((PDFName.decode(cString: key), object))
             return true
         }, nil)
         var out = PDFDictionary()
@@ -570,7 +684,7 @@ nonisolated struct UpdateWriter {
         case .name:
             var value: UnsafePointer<CChar>?
             CGPDFObjectGetValue(object, .name, &value)
-            return .name(value.map { String(cString: $0) } ?? "")
+            return .name(value.map(PDFName.decode(cString:)) ?? "")
         case .string:
             var value: CGPDFStringRef?
             CGPDFObjectGetValue(object, .string, &value)

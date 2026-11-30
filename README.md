@@ -38,8 +38,9 @@ cracked screen and a passive (non-Bluetooth) stylus.
 - **Lecture slides and other layered PDFs.** Apple's PDF renderer (used by Preview and PDFKit) ignores
   PDF layers and can flood a page with colour when link text is drawn as a clipping mask, as LaTeX
   Beamer slides do. NoteGuard rewrites such pages for display only: hidden and print-only layers stay
-  hidden, link text gets its colour back, and click-to-reveal pop-ups open and close when their link
-  is tapped.
+  hidden (including embedded graphics in a layer and layers chosen by visibility expressions), link
+  text gets its colour back, and click-to-reveal pop-ups open and close when their link is tapped,
+  including "one at a time" pop-up groups and links that change several layers in a row.
 - **Links and text.** In hand mode, tap a link to follow it: internal links jump to their page, web
   links open in the browser. Long-press text in the PDF to select and copy it.
 - **Bookmarks** are the PDF's outline, so other readers list them too (and outlines that came with a
@@ -54,8 +55,10 @@ cracked screen and a passive (non-Bluetooth) stylus.
   Acrobat does, so the original bytes, layers and links stay exactly as they were. Each save
   replaces the previous update from the same session rather than piling up, and only pages you
   changed are written: other pages' ink, text boxes and images (including other apps' text boxes
-  and ink NoteGuard can't read) are kept byte for byte. (PDFKit's own save rewrites every page on
-  iOS, which strips layers and can bake broken rendering into slides.)
+  and ink NoteGuard can't read) are kept byte for byte. Bookmarks that came with the file keep their
+  colour, style and zoom when you add or remove others, and a duplicated page keeps its links.
+  (PDFKit's own save rewrites every page on iOS, which strips layers and can bake broken rendering
+  into slides.)
 - **Saving never fails silently.** If a notebook can't be written (moved, deleted, offline, iPad
   full), NoteGuard says so and offers Try Again or Save a Copy; closing waits until the work is
   saved or you choose to close without saving. If the file changes elsewhere while it's open (iCloud
@@ -111,7 +114,8 @@ space), so they stay on the crack through rotation, Split View and Stage Manager
 | `NoteGuard/PrivacyInfo.xcprivacy` | Privacy manifest (UserDefaults reason CA92.1; no tracking or data collection) |
 | `project.yml` | XcodeGen spec, the source of truth for the Xcode project |
 | `Makefile` | `make project` (regenerate), `make build` / `make release` (compile checks), `make test` (unit tests on an iPad simulator) |
-| `.github/workflows/ci.yml` | GitHub Actions on pushes and PRs: project drift check, unit tests, Debug and Release builds |
+| `scripts/pick-ipad-sim.py` | Picks an iPad simulator on the newest installed iOS (shared by `make test` and CI) |
+| `.github/workflows/ci.yml` | GitHub Actions on pushes and PRs: project drift check, unit tests, Debug and Release builds. Third-party actions are pinned to commits |
 
 ## Working on the project
 

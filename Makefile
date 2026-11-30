@@ -4,7 +4,7 @@
 XCODEGEN_VERSION := $(shell cat .xcodegen-version)
 SIM_DEST := generic/platform=iOS Simulator
 # Newest available iPad simulator (NoteGuard is iPad-only).
-IPAD_SIM = $(shell xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print(next(x["udid"] for r in sorted(d, reverse=True) if "iOS" in r for x in d[r] if x["name"].startswith("iPad")))')
+IPAD_SIM = $(shell python3 -I scripts/pick-ipad-sim.py)
 
 ## Regenerate NoteGuard.xcodeproj (refuses a different XcodeGen version than CI uses).
 project:

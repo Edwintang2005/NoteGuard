@@ -223,10 +223,15 @@ final class NotebookViewController: UIViewController {
         guard let link = page.annotations.last(where: { $0.type == "Link" && $0.bounds.insetBy(dx: -4, dy: -4).contains(point) })
         else { return false }
 
-        if let pdf = document.pdf as? NotebookPDF, let state = pdf.layerToggle(for: link, on: page) {
-            pdf.optionalContent.apply(stateArray: state)
-            redrawAllPages()
-            return true
+        if let pdf = document.pdf as? NotebookPDF {
+            let changes = pdf.layerChanges(for: link, on: page)
+            if !changes.isEmpty {
+                for change in changes {
+                    pdf.optionalContent.apply(stateArray: change.state, preserveRadioGroups: change.preserveRadioGroups)
+                }
+                redrawAllPages()
+                return true
+            }
         }
         if let destination = link.destination {
             pdfView.go(to: destination)
