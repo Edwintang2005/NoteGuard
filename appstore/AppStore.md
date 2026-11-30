@@ -70,12 +70,14 @@ pdf,annotate,handwriting,notes,stylus,markup,lecture,slides,cracked screen,laser
 > • Draw and hold to snap a stroke into a clean line, rectangle, circle or other shape.
 > • Lasso handwriting to move, resize, recolour, duplicate or delete it.
 > • Add text boxes and images, then move, resize and recolour them.
+> • A palm rest for passive styluses: rest your hand on the screen while you write.
 > • Everything can be undone.
 >
 > MADE FOR LECTURE SLIDES AND REAL PDFS
 > • NoteGuard adds your notes to the end of the original file instead of rewriting it, so slides, links and layers stay exactly as they were.
 > • Pop-up layers in LaTeX Beamer slides open and close as intended, and text drawn as coloured links shows correctly.
 > • Tap links to follow them, and long-press to select and copy text.
+> • Search a PDF's text, jump straight to a page, and reopen each notebook where you left off.
 >
 > PAGES AND PRESENTING
 > • Page thumbnails with your handwriting: reorder, duplicate, bookmark and delete pages.
@@ -93,6 +95,14 @@ pdf,annotate,handwriting,notes,stylus,markup,lecture,slides,cracked screen,laser
 **What's New** (version 1.0.1):
 
 > The shield button in the file browser now opens the Touch Shield settings: turn the shield on or off, show or hide masked areas, and edit them.
+
+**What's New** (next version, draft):
+
+> • Find: search a notebook's text with the magnifying glass or ⌘F.
+> • Tap the page number to jump to any page.
+> • Notebooks reopen where you left off.
+> • Palm rest: long-press the pen to turn on a band where a resting hand is ignored.
+> • Slides with layered pop-ups and coloured links display more faithfully, and saving keeps more of the original file's bookmarks and links.
 
 **Copyright**: `2026 Edwin Tang`
 

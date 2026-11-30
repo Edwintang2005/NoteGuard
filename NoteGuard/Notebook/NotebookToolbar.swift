@@ -18,6 +18,8 @@ struct NotebookActions {
     var deletePage: () -> Void
     var toggleSidebar: () -> Void
     var editZones: () -> Void
+    var goToPage: () -> Void
+    var find: () -> Void
 }
 
 /// Document bar: title menu, interaction modes (scroll, draw, laser), insert, undo/redo, pages,
@@ -59,6 +61,8 @@ struct NotebookToolbar: View {
         insertMenu
         undoButton
         redoButton
+        pageNumberButton
+        findButton
         pagesMenu
         sidebarButton
         ShieldMenu(store: store, onEditZones: actions.editZones)
@@ -72,6 +76,8 @@ struct NotebookToolbar: View {
         modeButtons
         insertMenu
         undoButton
+        pageNumberButton
+        findButton
         moreMenu(includingTitle: false, includingUndo: false)
         ShieldMenu(store: store, onEditZones: actions.editZones)
             .frame(minWidth: 44, minHeight: 44).contentShape(.rect) // its label can show a count
@@ -124,8 +130,48 @@ struct NotebookToolbar: View {
 
     @ViewBuilder private var modeButtons: some View {
         modeButton(.scroll, symbol: "hand.raised", label: "Hand", hint: "Scroll, and move text boxes and images")
-        modeButton(.draw, symbol: "pencil.tip.crop.circle", label: "Pen", hint: "Draw and annotate")
+        penButton
         laserButton
+    }
+
+    /// Tap: pen on or off. Long-press: Palm Rest.
+    private var penButton: some View {
+        let active = chrome.mode == .draw
+        return Menu {
+            Toggle(isOn: $chrome.isPalmRestOn) {
+                Label("Palm Rest", systemImage: "hand.raised.fingers.spread")
+            }
+        } label: {
+            Image(systemName: "pencil.tip.crop.circle")
+                .symbolVariant(active ? .fill : .none)
+                .toolbarTarget(highlighted: active)
+        } primaryAction: {
+            chrome.mode = active ? .scroll : .draw
+        }
+        .accessibilityLabel("Pen")
+        .accessibilityHint("Draw and annotate. Long-press to turn the palm rest on or off.")
+        .accessibilityAddTraits(active ? .isSelected : [])
+    }
+
+    /// The current page and the page count; tap to jump to a page.
+    private var pageNumberButton: some View {
+        Button(action: actions.goToPage) {
+            Text("\(chrome.pageNumber) / \(chrome.pageCount)")
+                .font(.subheadline.monospacedDigit())
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .fixedSize()
+                .padding(.horizontal, 8)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(.rect)
+        }
+        .accessibilityLabel("Page \(chrome.pageNumber) of \(chrome.pageCount)")
+        .accessibilityHint("Go to a page")
+    }
+
+    private var findButton: some View {
+        Button(action: actions.find) { Image(systemName: "magnifyingglass").toolbarTarget() }
+            .accessibilityLabel("Find in notebook")
     }
 
     private var insertMenu: some View {
@@ -186,6 +232,11 @@ struct NotebookToolbar: View {
                 Menu("Insert", systemImage: "plus.circle") { insertMenuItems }
             }
             Button("Redo", systemImage: "arrow.uturn.forward", action: actions.redo)
+            if includingTitle {
+                Button("Go to Page… (\(chrome.pageNumber) of \(chrome.pageCount))", systemImage: "arrow.right.doc.on.clipboard",
+                       action: actions.goToPage)
+                Button("Find", systemImage: "magnifyingglass", action: actions.find)
+            }
             Button(chrome.isSidebarVisible ? "Hide Pages and Bookmarks" : "Show Pages and Bookmarks",
                    systemImage: "sidebar.leading", action: actions.toggleSidebar)
             Menu("This Page", systemImage: "doc.on.doc") { pagesMenuItems }

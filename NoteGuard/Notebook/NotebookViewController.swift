@@ -26,6 +26,10 @@ final class NotebookChrome: ObservableObject {
     @Published var isSidebarVisible = false
     @Published var isCurrentPageBookmarked = false
     @Published var customTemplates: [CustomTemplate] = []
+    /// 1-based number of the page on screen, and how many pages there are.
+    @Published var pageNumber = 1
+    @Published var pageCount = 1
+    @Published var isPalmRestOn = PalmRestView.isOn
 
     init(title: String) { self.title = title }
 }
@@ -38,7 +42,8 @@ final class NotebookViewController: UIViewController {
     private let document: NoteDocument
     private let rename: Renamer
     private let onClosed: () -> Void
-    private let chrome: NotebookChrome
+    /// The bar's state (internal so tests can read the page number and switch modes).
+    let chrome: NotebookChrome
     private let pdfView = PDFView()
     private lazy var sidebar = PageSidebar(document: document)
     private lazy var objectEditor = ObjectEditor(pdfView: pdfView, document: document)
@@ -63,6 +68,11 @@ final class NotebookViewController: UIViewController {
     /// appeared can't keep the palette hidden forever).
     private let coveringControllers = NSHashTable<UIViewController>.weakObjects()
     private let log = Logger(subsystem: "NoteGuard", category: "Notebook")
+    private let palmRest = PalmRestView()
+    private var palmRestHeight: NSLayoutConstraint?
+    private var palmRestFraction = PalmRestView.savedFraction
+    /// The notebook has been put back where it was last read (done once, after the first layout).
+    private var hasRestoredPosition = false
 
     /// Every notebook open in any window, to stop one file being opened twice.
     private static let openNotebooks = NSHashTable<NotebookViewController>.weakObjects()
@@ -108,6 +118,7 @@ final class NotebookViewController: UIViewController {
         pdfView.pageShadowsEnabled = true
         pdfView.backgroundColor = .secondarySystemBackground
         pdfView.document = document.pdf
+        pdfView.isFindInteractionEnabled = true // the system find bar: matches highlighted, next/previous
 
         sidebar.isHidden = true
         sidebar.alpha = 0
@@ -139,8 +150,24 @@ final class NotebookViewController: UIViewController {
             }
             .store(in: &cancellables)
 
+        // Above the pages and the laser, below the toolbar.
+        palmRest.translatesAutoresizingMaskIntoConstraints = false
+        palmRest.isHidden = true
+        palmRest.containerHeight = { [weak content] in content?.bounds.height ?? 0 }
+        palmRest.onResize = { [weak self] fraction in
+            self?.palmRestFraction = fraction
+            self?.view.setNeedsLayout()
+        }
+        view.addSubview(palmRest)
+        let palmRestHeight = palmRest.heightAnchor.constraint(equalToConstant: 200)
+        self.palmRestHeight = palmRestHeight
+
         let guide = view.safeAreaLayoutGuide
         NSLayoutConstraint.activate([
+            palmRest.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            palmRest.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            palmRest.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            palmRestHeight,
             toolbar.view.topAnchor.constraint(equalTo: guide.topAnchor, constant: 6),
             // Full width: SwiftUI centres the bar itself. Sizing the host to the bar's intrinsic
             // width let it lag behind changes (counter digits, renames) and squeeze the title.
@@ -158,6 +185,7 @@ final class NotebookViewController: UIViewController {
         toolPicker.showsDrawingPolicyControls = false // fingers and stylus both draw
         toolPicker.colorUserInterfaceStyle = .light   // pages are white, so keep ink colours true
         toolPicker.addObserver(self)
+        updatePalmRestItem()
 
         objectEditor.onTapElsewhere = { [weak self] point in self?.followLink(at: point) ?? false }
         objectEditor.onChooseOtherColor = { [weak self] initial, apply in self?.chooseColor(initial: initial, then: apply) }
@@ -201,8 +229,35 @@ final class NotebookViewController: UIViewController {
             .sink { [weak self] mode in self?.applyMode(mode) }
             .store(in: &cancellables)
 
+        chrome.$isPalmRestOn
+            .dropFirst()
+            .sink { [weak self] on in
+                PalmRestView.isOn = on
+                self?.updatePalmRest(on: on)
+                self?.updatePalmRestItem(on: on)
+            }
+            .store(in: &cancellables)
+
+        // Remember where the notebook was being read, in case the app is closed from here.
+        NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)
+            .sink { [weak self] _ in self?.saveReadingPosition() }
+            .store(in: &cancellables)
+
         chrome.customTemplates = TemplateLibrary.shared.all()
+        updatePageState() // the page counter is right from the start
     }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        palmRestHeight?.constant = (pdfView.superview?.bounds.height ?? view.bounds.height) * palmRestFraction
+        restoreReadingPosition()
+    }
+
+    override var keyCommands: [UIKeyCommand]? {
+        [UIKeyCommand(title: "Find", action: #selector(findFromKeyboard), input: "f", modifierFlags: .command)]
+    }
+
+    @objc private func findFromKeyboard() { startFind() }
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
@@ -288,6 +343,91 @@ final class NotebookViewController: UIViewController {
         sidebar.reloadAll()
         updatePageState()
         applyMode(chrome.mode)
+    }
+
+    // MARK: Reading position
+
+    /// Opens where the notebook was last read. Waits for the first layout, since PDFKit can't
+    /// scroll to a point before it knows its size.
+    private func restoreReadingPosition() {
+        guard !hasRestoredPosition, pdfView.bounds.width > 0, pdfView.bounds.height > 0 else { return }
+        hasRestoredPosition = true
+        guard let saved = ReadingPositions.shared.position(for: document.fileURL), saved.page > 0 || saved.y.isFinite,
+              document.pdf.pageCount > 0,
+              let page = document.pdf.page(at: min(max(saved.page, 0), document.pdf.pageCount - 1)) else { return }
+        pdfView.layoutDocumentView()
+        let box = page.bounds(for: pdfView.displayBox)
+        let point = CGPoint(x: min(max(saved.x, box.minX), box.maxX), y: min(max(saved.y, box.minY), box.maxY))
+        pdfView.go(to: PDFDestination(page: page, at: point))
+        updatePageState()
+    }
+
+    private func saveReadingPosition() {
+        guard hasRestoredPosition, let position = readingPosition(), let index = document.index(of: position.page) else { return }
+        ReadingPositions.shared.save(.init(page: index, x: position.point.x, y: position.point.y), for: document.fileURL)
+    }
+
+    // MARK: Find and go to page
+
+    private func startFind() {
+        objectEditor.endEditing()
+        if chrome.mode != .scroll { chrome.mode = .scroll } // the pen palette would sit over the find bar
+        pdfView.findInteraction.presentFindNavigator(showingReplace: false)
+    }
+
+    private func promptGoToPage() {
+        let count = document.pdf.pageCount
+        let alert = UIAlertController(title: "Go to Page", message: "Page 1 to \(count)", preferredStyle: .alert)
+        alert.addTextField { field in
+            field.placeholder = "\(self.chrome.pageNumber)"
+            // Not .numberPad: on iPad that floats over the alert and hides its "Page 1 to N".
+            field.keyboardType = .numbersAndPunctuation
+            field.returnKeyType = .go
+            field.accessibilityLabel = "Page number"
+        }
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { [weak self] _ in self?.syncPalette() })
+        alert.addAction(UIAlertAction(title: "Go", style: .default) { [weak self, weak alert] _ in
+            guard let self else { return }
+            syncPalette()
+            let text = alert?.textFields?.first?.text?.trimmingCharacters(in: .whitespaces) ?? ""
+            guard let number = Int(text) else { return }
+            goToPage(number: number)
+        })
+        present(alert, animated: true)
+    }
+
+    /// Jumps to page `number` (1-based), clamped to the notebook's pages.
+    func goToPage(number: Int) {
+        let count = document.pdf.pageCount
+        guard count > 0, let page = document.pdf.page(at: min(max(number, 1), count) - 1) else { return }
+        pdfView.go(to: page)
+        updatePageState()
+    }
+
+    // MARK: Palm rest
+
+    /// Shown while the pen is out and Palm Rest is on.
+    private func updatePalmRest(on: Bool? = nil, mode: InteractionMode? = nil) {
+        let show = (on ?? chrome.isPalmRestOn) && (mode ?? chrome.mode) == .draw
+        guard palmRest.isHidden == show else { return }
+        if show {
+            palmRest.alpha = 0
+            palmRest.isHidden = false
+        }
+        UIView.animate(withDuration: 0.2, animations: {
+            self.palmRest.alpha = show ? 1 : 0
+        }, completion: { _ in
+            if !show { self.palmRest.isHidden = true }
+        })
+    }
+
+    /// A Palm Rest switch in the pen palette itself, where it's needed.
+    private func updatePalmRestItem(on: Bool? = nil) {
+        let on = on ?? chrome.isPalmRestOn
+        let item = UIBarButtonItem(image: UIImage(systemName: on ? "hand.raised.fingers.spread.fill" : "hand.raised.fingers.spread"),
+                                   primaryAction: UIAction { [weak self] _ in self?.chrome.isPalmRestOn.toggle() })
+        item.accessibilityLabel = on ? "Turn off palm rest" : "Turn on palm rest"
+        toolPicker.accessoryItem = item
     }
 
     private func redrawAllPages() {
@@ -471,6 +611,7 @@ final class NotebookViewController: UIViewController {
         if pdfView.isInMarkupMode != (mode == .draw) { pdfView.isInMarkupMode = mode == .draw }
         updateLassos(for: mode)
         laser?.isActive = mode == .laser
+        updatePalmRest(mode: mode)
         syncPalette(for: mode)
     }
 
@@ -595,7 +736,9 @@ final class NotebookViewController: UIViewController {
             toggleSidebar: { [weak self] in self?.toggleSidebar() },
             editZones: { [weak self] in
                 if let self { ZoneEditorPresenter.present(from: self) }
-            }
+            },
+            goToPage: { [weak self] in self?.promptGoToPage() },
+            find: { [weak self] in self?.startFind() }
         )
     }
 
@@ -642,6 +785,7 @@ final class NotebookViewController: UIViewController {
                 guard let self else { return }
                 switch result {
                 case let .success(url):
+                    ReadingPositions.shared.move(from: document.fileURL, to: url)
                     chrome.title = url.deletingPathExtension().lastPathComponent
                 case let .failure(error):
                     showAlert("Couldn't rename", message: error.localizedDescription)
@@ -823,6 +967,10 @@ final class NotebookViewController: UIViewController {
         let page = pdfView.currentPage
         chrome.isCurrentPageBookmarked = page.flatMap { document.bookmark(for: $0) } != nil
         sidebar.currentPage = page
+        let count = document.pdf.pageCount
+        let number = page.flatMap { document.index(of: $0) }.map { $0 + 1 } ?? 1
+        if chrome.pageCount != count { chrome.pageCount = count }
+        if chrome.pageNumber != number { chrome.pageNumber = number }
     }
 
     // MARK: Closing
@@ -856,6 +1004,7 @@ final class NotebookViewController: UIViewController {
     }
 
     private func finishClosing() async {
+        saveReadingPosition()
         // Everything is saved (or deliberately dropped), so this only closes the file.
         if !(await document.close()) { log.error("Closing \(self.document.fileURL.lastPathComponent, privacy: .public) failed") }
         Self.openNotebooks.remove(self)
