@@ -68,8 +68,11 @@ cracked screen and a passive (non-Bluetooth) stylus.
   
 - **Dead-zone shield (optional).** On first launch NoteGuard asks once whether part of the screen is
   unreliable; only a yes opens the zone editor, and otherwise the shield is just a quiet icon whose
-  menu offers to mask off part of the screen later. Map the area with freehand outlines, rectangles
-  or ellipses. Exactly the masked area is ignored, with no margin around it. Zones are saved on the device (not synced, since a crack belongs to one iPad). Any touch that *starts* inside a zone is swallowed before the app sees it. Strokes
+  menu offers to mask off part of the screen later. Map the area by painting over the crack with
+  a brush, tracing an outline, or dragging out a rectangle or ellipse. The editor has Undo and
+  Cancel, asks before Clear All, and changes take effect only on Done. Ghost touches from the crack
+  can't take it over: a zone moves only once selected, and a touch that hasn't moved gives way to
+  a new one. Exactly the masked area is ignored, with no margin around it. Zones are saved on the device (not synced, since a crack belongs to one iPad). Any touch that *starts* inside a zone is swallowed before the app sees it. Strokes
   that start outside and drift in keep drawing.
 
 ## How the shield works

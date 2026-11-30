@@ -9,7 +9,9 @@ enum ZoneEditorPresenter {
 
         let host = UIHostingController(rootView: AnyView(EmptyView()))
         host.rootView = AnyView(
-            MaskEditorView(onDone: { [weak host] in host?.dismiss(animated: true) })
+            MaskEditorView(shapes: DeadZoneStore.shared.shapes,
+                           screenSize: { [weak host] in host?.view.window?.windowScene?.screen.bounds.size },
+                           onClose: { [weak host] in host?.dismiss(animated: true) })
                 .environmentObject(DeadZoneStore.shared)
         )
         host.modalPresentationStyle = .fullScreen

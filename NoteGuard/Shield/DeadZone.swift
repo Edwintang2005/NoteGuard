@@ -87,6 +87,67 @@ struct DeadZoneShape: Codable, Identifiable, Equatable {
         CGPoint(x: point.x / size.width, y: point.y / size.height)
     }
 
+    /// The outline of a band `width` wide along `points` (a brush stroke), as one closed polygon.
+    /// Self-overlaps are merged; nil if there's nothing to outline.
+    static func brushOutline(along points: [CGPoint], width: CGFloat) -> [CGPoint]? {
+        guard let first = points.first, width > 0 else { return nil }
+        let line = CGMutablePath()
+        line.move(to: first)
+        if points.count == 1 {
+            line.addLine(to: CGPoint(x: first.x + 0.5, y: first.y)) // a dab still gets a round blob
+        } else {
+            for p in points.dropFirst() { line.addLine(to: p) }
+        }
+        let band = line.copy(strokingWithWidth: width, lineCap: .round, lineJoin: .round, miterLimit: 10)
+            .normalized().flattened(threshold: 0.5)
+        // The outer boundary is the subpath enclosing the most area (others are holes from loops).
+        var subpaths: [[CGPoint]] = []
+        band.applyWithBlock { element in
+            let e = element.pointee
+            switch e.type {
+            case .moveToPoint: subpaths.append([e.points[0]])
+            case .addLineToPoint: if !subpaths.isEmpty { subpaths[subpaths.count - 1].append(e.points[0]) }
+            default: break // flattened: no curves; closeSubpath needs no point
+            }
+        }
+        guard let outer = subpaths.max(by: { abs(area(of: $0)) < abs(area(of: $1)) }), outer.count >= 3 else { return nil }
+        return simplified(outer, spacing: 2)
+    }
+
+    /// Signed area of a closed polygon (shoelace formula).
+    static func area(of points: [CGPoint]) -> CGFloat {
+        guard points.count >= 3 else { return 0 }
+        var sum: CGFloat = 0
+        for i in points.indices {
+            let a = points[i], b = points[(i + 1) % points.count]
+            sum += a.x * b.y - b.x * a.y
+        }
+        return sum / 2
+    }
+
+    static func perimeter(of points: [CGPoint]) -> CGFloat {
+        guard points.count >= 2 else { return 0 }
+        return points.indices.reduce(0) { total, i in
+            let a = points[i], b = points[(i + 1) % points.count]
+            return total + hypot(b.x - a.x, b.y - a.y)
+        }
+    }
+
+    /// A traced outline that's really a line (drawn along the crack rather than around it): its
+    /// average thickness is under `thickness` points, so as a zone it would block almost nothing.
+    static func isSliver(_ points: [CGPoint], thickness: CGFloat = 10) -> Bool {
+        let p = perimeter(of: points)
+        guard p > 0 else { return true }
+        return 2 * abs(area(of: points)) / p < thickness
+    }
+
+    /// Drops points closer than `spacing` to the previous kept one.
+    static func simplified(_ points: [CGPoint], spacing: CGFloat) -> [CGPoint] {
+        var out: [CGPoint] = []
+        for p in points where out.last.map({ hypot($0.x - p.x, $0.y - p.y) >= spacing }) ?? true { out.append(p) }
+        return out
+    }
+
     static func boundingBox(of points: [CGPoint]) -> CGRect {
         guard let first = points.first else { return .null }
         return points.dropFirst().reduce(CGRect(origin: first, size: .zero)) { $0.union(CGRect(origin: $1, size: .zero)) }
@@ -115,7 +176,33 @@ final class DeadZoneStore: ObservableObject {
         /// Older versions blocked a margin around each zone. Still decoded, and ignored.
         var padding: Double?
         var showsZones: Bool
+
+        init(shapes: [DeadZoneShape], isEnabled: Bool, showsZones: Bool) {
+            self.shapes = shapes
+            self.isEnabled = isEnabled
+            self.showsZones = showsZones
+        }
+
+        /// Forgiving, so a future version's data (a new field, a new kind of zone) never makes the
+        /// whole map unreadable: missing settings get defaults, and zones that can't be read are
+        /// skipped rather than taking the others down with them.
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            shapes = (try? c.decode([Lossy<DeadZoneShape>].self, forKey: .shapes))?.compactMap(\.value) ?? []
+            isEnabled = (try? c.decodeIfPresent(Bool.self, forKey: .isEnabled)) ?? true
+            showsZones = (try? c.decodeIfPresent(Bool.self, forKey: .showsZones)) ?? true
+            padding = nil
+        }
     }
+
+    /// Decodes a value if it can, without failing the surrounding array.
+    private struct Lossy<Value: Decodable>: Decodable {
+        let value: Value?
+        init(from decoder: Decoder) throws { value = try? Value(from: decoder) }
+    }
+
+    /// Where unreadable zone data is kept, so it isn't lost by being overwritten on the next save.
+    private let backupKey = "deadZones.v1.unreadable"
 
     private let defaultsKey = "deadZones.v1"
     private let setupKey = "deadZones.setupShown"
@@ -160,17 +247,17 @@ final class DeadZoneStore: ObservableObject {
 
     func resetBlockedCount() { blockedCount = 0 }
 
-    func updateGeometry(_ id: UUID, normalizedRect: CGRect, normalizedPoints: [CGPoint]?) {
-        guard let i = shapes.firstIndex(where: { $0.id == id }) else { return }
-        shapes[i].normalizedRect = normalizedRect
-        shapes[i].normalizedPoints = normalizedPoints
-    }
-
     // MARK: Persistence
 
     private func load() {
-        guard let data = UserDefaults.standard.data(forKey: defaultsKey),
-              let saved = try? JSONDecoder().decode(Persisted.self, from: data) else { return }
+        guard let data = UserDefaults.standard.data(forKey: defaultsKey) else { return }
+        guard let saved = try? JSONDecoder().decode(Persisted.self, from: data) else {
+            // Not even the outline of the data could be read: keep a copy before anything saves.
+            if UserDefaults.standard.data(forKey: backupKey) == nil {
+                UserDefaults.standard.set(data, forKey: backupKey)
+            }
+            return
+        }
         isLoading = true
         shapes = saved.shapes
         isEnabled = saved.isEnabled

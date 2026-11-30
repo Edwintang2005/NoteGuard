@@ -1,6 +1,7 @@
 import Testing
 import Foundation
 import CoreGraphics
+import UIKit
 @testable import NoteGuard
 
 @Suite("Dead zones")
@@ -104,5 +105,87 @@ struct DeadZoneTests {
         let narrow = CGRect(x: 0, y: 0, width: 320, height: 1366) // a Split View slice
         let zone = CGPath(rect: CGRect(x: 600, y: 100, width: 100, height: 100), transform: nil)
         #expect(ShieldLayout.pieces(covering: [zone], within: narrow).isEmpty)
+    }
+
+    // MARK: Zone editor
+
+    @Test func aLineTracedAlongACrackIsASliver() {
+        let line = (0...40).map { CGPoint(x: 100 + Double($0) * 10, y: 300 + Double($0) * 4) }
+        let ring = (0..<60).map { i -> CGPoint in
+            let a = Double(i) / 60 * 2 * .pi
+            return CGPoint(x: 300 + cos(a) * 120, y: 300 + sin(a) * 60)
+        }
+        #expect(DeadZoneShape.isSliver(line), "a line back and forth has almost no area")
+        #expect(!DeadZoneShape.isSliver(ring), "an outline around an area is a real zone")
+    }
+
+    @Test func aBrushStrokeCoversABandAlongIt() throws {
+        let stroke = (0...20).map { CGPoint(x: 100 + Double($0) * 20, y: 200 + Double($0) * 10) }
+        let outline = try #require(DeadZoneShape.brushOutline(along: stroke, width: 40))
+        let path = DeadZoneShape.polygon(outline)
+        for p in stroke { #expect(path.contains(p), "\(p) on the stroke is covered") }
+        // 15 points either side of the line is inside a 40-point band; 30 points is not.
+        let length = (20.0 * 20.0 + 10.0 * 10.0).squareRoot()
+        let normal = CGPoint(x: -10 / length, y: 20 / length)
+        let mid = stroke[10]
+        #expect(path.contains(CGPoint(x: mid.x + normal.x * 15, y: mid.y + normal.y * 15)))
+        #expect(!path.contains(CGPoint(x: mid.x + normal.x * 30, y: mid.y + normal.y * 30)))
+        #expect(!DeadZoneShape.isSliver(outline))
+    }
+
+    @Test func aBrushStrokeThatLoopsBackIsStillOneZone() throws {
+        let loop = (0...80).map { i -> CGPoint in
+            let a = Double(i) / 80 * 2.2 * .pi
+            return CGPoint(x: 300 + cos(a) * 100, y: 300 + sin(a) * 100)
+        }
+        let outline = try #require(DeadZoneShape.brushOutline(along: loop, width: 30))
+        let path = DeadZoneShape.polygon(outline)
+        #expect(path.contains(CGPoint(x: 400, y: 300)), "on the stroke")
+        #expect(outline.count < 2000, "simplified (\(outline.count) points)")
+    }
+
+    @Test func editorChangesOnlyReachTheShieldOnDone() {
+        let first = DeadZoneShape(kind: .rectangle, normalizedRect: CGRect(x: 0.1, y: 0.1, width: 0.1, height: 0.1))
+        let editor = EditorState(shapes: [first])
+        #expect(!editor.hasChanges)
+        editor.edit { $0.append(DeadZoneShape(kind: .ellipse, normalizedRect: CGRect(x: 0.5, y: 0.5, width: 0.2, height: 0.2))) }
+        editor.selectedID = first.id
+        editor.deleteSelected()
+        #expect(editor.shapes.count == 1)
+        #expect(editor.selectedID == nil)
+        #expect(editor.hasChanges)
+
+        editor.undo()
+        #expect(editor.shapes.count == 2, "delete undone")
+        editor.clearAll()
+        #expect(editor.shapes.isEmpty)
+        editor.undo()
+        editor.undo()
+        #expect(editor.shapes == [first], "back to how it started")
+        #expect(!editor.hasChanges)
+        #expect(!editor.canUndo)
+    }
+
+    @Test func unreadableZonesAreSkippedNotEverythingLost() throws {
+        let defaults = UserDefaults.standard
+        let key = "deadZones.v1", backup = "deadZones.v1.unreadable"
+        let previous = defaults.data(forKey: key), previousBackup = defaults.data(forKey: backup)
+        defer {
+            defaults.set(previous, forKey: key)
+            defaults.set(previousBackup, forKey: backup)
+        }
+        defaults.removeObject(forKey: backup)
+
+        // One zone of a kind this version doesn't know, one it does, and a setting it doesn't know.
+        let json = #"{"shapes":[{"id":"6E1B0D6A-4E0B-4C3B-9A49-1E8D5A2C9F11","kind":"hexagon","normalizedRect":[[0.1,0.1],[0.2,0.2]]},{"id":"7E1B0D6A-4E0B-4C3B-9A49-1E8D5A2C9F11","kind":"rectangle","normalizedRect":[[0.5,0.5],[0.2,0.2]]}],"isEnabled":false,"showsZones":true,"futureSetting":3}"#
+        defaults.set(Data(json.utf8), forKey: key)
+        let store = DeadZoneStore()
+        #expect(store.shapes.count == 1, "the readable zone survives")
+        #expect(store.isEnabled == false)
+
+        // Data that can't be read at all is kept aside before anything saves over it.
+        defaults.set(Data("not json".utf8), forKey: key)
+        _ = DeadZoneStore()
+        #expect(defaults.data(forKey: backup) == Data("not json".utf8))
     }
 }
