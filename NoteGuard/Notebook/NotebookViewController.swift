@@ -52,6 +52,7 @@ final class NotebookViewController: UIViewController {
     private var isClosing = false
     /// Undo or redo is putting ink back on a canvas, so the change isn't recorded as a new step.
     private var isSettingInk = false
+    private var inkResolutionTimer: Timer?
     /// Run once the notebook has closed (e.g. opening the next file); kept if closing is called off.
     private var closeCompletions: [() -> Void] = []
     /// A "couldn't save" alert is on screen, so another failure doesn't stack a second one.
@@ -345,8 +346,19 @@ final class NotebookViewController: UIViewController {
 
     /// Zooming changes how far PDFKit magnifies each page; re-render ink to match (see
     /// `PageCanvasHost`).
+    /// Re-renders ink for the new zoom once a pinch settles. During a pinch PDFKit reports the
+    /// scale continuously, and re-rendering every page's ink at each step made zooming stutter.
     private func refreshInkResolution() {
-        for canvas in canvases.values { (canvas.superview as? PageCanvasHost)?.refreshResolution() }
+        inkResolutionTimer?.invalidate()
+        let timer = Timer(timeInterval: 0.15, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.inkResolutionTimer = nil
+                for canvas in self.canvases.values { (canvas.superview as? PageCanvasHost)?.refreshResolution() }
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        inkResolutionTimer = timer
     }
 
     // MARK: Rotation
@@ -842,6 +854,7 @@ final class NotebookViewController: UIViewController {
         // Everything is saved (or deliberately dropped), so this only closes the file.
         if !(await document.close()) { log.error("Closing \(self.document.fileURL.lastPathComponent, privacy: .public) failed") }
         Self.openNotebooks.remove(self)
+        PageRenderCache.shared.removeAll() // rewritten slides belong to this notebook
         onClosed()
         let completions = closeCompletions
         closeCompletions = []
@@ -884,6 +897,7 @@ extension NotebookViewController: PDFPageOverlayViewProvider {
         canvases[key] = canvas
         shapeAssists[key] = ShapeAssist(canvas: canvas)
         let host = PageCanvasHost(canvas: canvas)
+        host.page = page
         host.lasso.onChooseOtherColor = { [weak self] initial, apply in self?.chooseColor(initial: initial, then: apply) }
         host.lasso.onCommit = { [weak self, weak page] before, after, name in
             guard let self, let page else { return }
@@ -904,8 +918,9 @@ extension NotebookViewController: PKCanvasViewDelegate {
     /// Every ink change on a canvas: save it to the document and record it as one undo step
     /// (PencilKit's own undo is switched off; see `InkCanvasView`).
     func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
-        guard let key = canvases.first(where: { $0.value === canvasView })?.key,
-              let page = document.pdf.page(withKey: key) else { return }
+        // The canvas's own host knows its page: no search through the document on every stroke.
+        guard let page = (canvasView.superview as? PageCanvasHost)?.page else { return }
+        let key = ObjectIdentifier(page)
         let host = canvasView.superview as? PageCanvasHost
         host?.lasso.drawingChangedElsewhere()
         let before = document.drawings[key] ?? PKDrawing()
@@ -957,14 +972,6 @@ extension NotebookViewController: PHPickerViewControllerDelegate, UIDocumentPick
     }
 }
 
-private extension PDFDocument {
-    func page(withKey key: ObjectIdentifier) -> PDFPage? {
-        for i in 0..<pageCount {
-            if let page = page(at: i), ObjectIdentifier(page) == key { return page }
-        }
-        return nil
-    }
-}
 
 /// An invisible view placed inside a presented screen that reports when that screen leaves the
 /// window, i.e. when it has been dismissed by any route.

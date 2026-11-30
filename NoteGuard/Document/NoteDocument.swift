@@ -35,6 +35,9 @@ final class NoteDocument: UIDocument {
     private var baseline: IncrementalSaver.Baseline?
     /// Pages whose ink changed since opening; only these get their ink written again on save.
     private(set) var editedInk = Set<ObjectIdentifier>()
+    /// Bumped on every ink change, so saves know which pages' cached ink is out of date.
+    private var inkRevisions: [ObjectIdentifier: Int] = [:]
+    private let inkSaveCache = InkSaveCache()
     /// Bookmarks were added or removed since opening, so the outline must be written out.
     private(set) var outlineChanged = false
 
@@ -85,6 +88,8 @@ final class NoteDocument: UIDocument {
             Logger(subsystem: "NoteGuard", category: "Save").notice("\(self.fileURL.lastPathComponent, privacy: .public) can't be updated in place (encrypted or unreadable structure); saves will rewrite it")
         }
         editedInk = []
+        inkRevisions = [:]
+        inkSaveCache.removeAll()
         outlineChanged = false
         if hasLoaded {
             // UIDocument loads on the main thread; the check is for the rule, not expected to fail.
@@ -104,7 +109,8 @@ final class NoteDocument: UIDocument {
         // otherwise damage (it drops layers and bakes in its own rendering on iOS).
         if let baseline {
             var saver = IncrementalSaver(baseline: baseline, pdf: pdf, drawings: drawings,
-                                         editedInk: editedInk, outlineChanged: outlineChanged)
+                                         editedInk: editedInk, outlineChanged: outlineChanged,
+                                         inkRevisions: inkRevisions, inkCache: inkSaveCache)
             do {
                 return try saver.data()
             } catch {
@@ -138,6 +144,7 @@ final class NoteDocument: UIDocument {
     func setDrawing(_ drawing: PKDrawing, for page: PDFPage) {
         drawings[ObjectIdentifier(page)] = drawing
         editedInk.insert(ObjectIdentifier(page))
+        inkRevisions[ObjectIdentifier(page), default: 0] += 1
         updateChangeCount(.done)
     }
 }

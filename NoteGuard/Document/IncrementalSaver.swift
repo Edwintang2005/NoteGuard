@@ -159,16 +159,23 @@ nonisolated struct IncrementalSaver {
     /// so an edit never re-writes (or re-renders) the whole notebook's ink.
     let editedInk: Set<ObjectIdentifier>
     let outlineChanged: Bool
+    /// Each page's ink revision (bumped on every change), and finished ink kept between saves, so
+    /// an autosave only redraws pages whose ink changed since the last save.
+    let inkRevisions: [ObjectIdentifier: Int]
+    let inkCache: InkSaveCache?
 
     private var writer: UpdateWriter
 
     init(baseline: Baseline, pdf: PDFDocument, drawings: [ObjectIdentifier: PKDrawing],
-         editedInk: Set<ObjectIdentifier>, outlineChanged: Bool) {
+         editedInk: Set<ObjectIdentifier>, outlineChanged: Bool,
+         inkRevisions: [ObjectIdentifier: Int] = [:], inkCache: InkSaveCache? = nil) {
         self.baseline = baseline
         self.pdf = pdf
         self.drawings = drawings
         self.editedInk = editedInk
         self.outlineChanged = outlineChanged
+        self.inkRevisions = inkRevisions
+        self.inkCache = inkCache
         writer = UpdateWriter(file: baseline.file)
     }
 
@@ -297,10 +304,10 @@ nonisolated struct IncrementalSaver {
         }
 
         if inkChanged, let drawing = drawings[ObjectIdentifier(page)], !drawing.strokes.isEmpty {
-            let ink = InkAnnotation(drawing: drawing, pageBounds: page.bounds(for: .cropBox))
+            let ink = try renderedInk(drawing, on: page)
             var dict = baseAnnotation(subtype: "Stamp", rect: ink.bounds, pageRef: pageRef)
-            dict["NoteGuardInk"] = .string(Array(drawing.dataRepresentation().base64EncodedString().utf8))
-            dict["AP"] = .dictionary(PDFDictionary([("N", try appearance(of: ink))]))
+            dict["NoteGuardInk"] = .string(Array(ink.encoded.utf8))
+            dict["AP"] = .dictionary(PDFDictionary([("N", try formXObject(fromPDF: ink.appearance, bounds: ink.bounds))]))
             annots.append(writer.add(.dictionary(dict)))
             changed = true
         }
@@ -334,6 +341,27 @@ nonisolated struct IncrementalSaver {
     /// Draws `annotation` into a one-page PDF the size of its rectangle and turns that page into a
     /// form XObject, so the appearance is exactly what PDFKit would draw.
     private mutating func appearance(of annotation: PDFAnnotation) throws -> PDFValue {
+        try formXObject(fromPDF: try Self.render(annotation), bounds: annotation.bounds)
+    }
+
+    /// A page's ink, drawn and encoded, from the cache when its ink hasn't changed since last time.
+    private func renderedInk(_ drawing: PKDrawing, on page: PDFPage) throws -> InkSaveCache.Entry {
+        let key = ObjectIdentifier(page)
+        let revision = inkRevisions[key] ?? 0
+        let bounds = page.bounds(for: .cropBox)
+        if let cached = inkCache?[key], cached.revision == revision, cached.bounds == bounds,
+           cached.strokeCount == drawing.strokes.count {
+            return cached
+        }
+        let ink = InkAnnotation(drawing: drawing, pageBounds: bounds)
+        let entry = InkSaveCache.Entry(revision: revision, strokeCount: drawing.strokes.count, bounds: ink.bounds,
+                                       encoded: ink.encodedInk, appearance: try Self.render(ink))
+        inkCache?[key] = entry
+        return entry
+    }
+
+    /// `annotation` drawn into a one-page PDF the size of its rectangle.
+    private static func render(_ annotation: PDFAnnotation) throws -> Data {
         var box = annotation.bounds
         let data = NSMutableData()
         guard box.width > 0, box.height > 0, let consumer = CGDataConsumer(data: data as CFMutableData),
@@ -344,13 +372,17 @@ nonisolated struct IncrementalSaver {
         InkAnnotation.whileWriting { annotation.draw(with: .mediaBox, in: context) }
         context.endPDFPage()
         context.closePDF()
+        return data as Data
+    }
 
+    /// The page of a one-page PDF (from `render`) as a form XObject in the update.
+    private mutating func formXObject(fromPDF data: Data, bounds: CGRect) throws -> PDFValue {
         guard let provider = CGDataProvider(data: data as CFData), let document = CGPDFDocument(provider),
               let page = document.page(at: 1) else { throw SaveError.unsupported("appearance render") }
         var form = PDFDictionary([
             ("Type", .name("XObject")),
             ("Subtype", .name("Form")),
-            ("BBox", rectangle(annotation.bounds)),
+            ("BBox", rectangle(bounds)),
         ])
         if let resources = page.inheritedDictionary("Resources") {
             form["Resources"] = writer.importDictionary(resources)
@@ -444,6 +476,30 @@ nonisolated struct IncrementalSaver {
     private func rectangle(_ rect: CGRect) -> PDFValue {
         .array([rect.minX, rect.minY, rect.maxX, rect.maxY].map { .number(Double($0)) })
     }
+}
+
+// MARK: - Ink kept between saves
+
+/// Each page's finished ink (drawn appearance and encoded strokes) from the last save, so the
+/// next autosave only redraws pages whose ink changed. Belongs to one open document.
+nonisolated final class InkSaveCache: @unchecked Sendable {
+    struct Entry {
+        let revision: Int
+        let strokeCount: Int
+        let bounds: CGRect
+        let encoded: String
+        let appearance: Data
+    }
+
+    private var entries: [ObjectIdentifier: Entry] = [:]
+    private let lock = NSLock()
+
+    subscript(key: ObjectIdentifier) -> Entry? {
+        get { lock.withLock { entries[key] } }
+        set { lock.withLock { entries[key] = newValue } }
+    }
+
+    func removeAll() { lock.withLock { entries.removeAll() } }
 }
 
 // MARK: - Writing the update

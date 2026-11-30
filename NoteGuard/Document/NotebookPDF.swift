@@ -101,36 +101,66 @@ nonisolated final class RenderedPage: @unchecked Sendable {
     }
 }
 
-/// Rewritten pages, rebuilt when the layer state changes. Keys are held weakly.
+/// Rewritten pages, rebuilt when the layer state changes. Only the most recently drawn pages are
+/// kept: each holds its own copy of the page's fonts and images, so keeping every slide of a long
+/// deck would use hundreds of megabytes. Pages are held weakly.
 nonisolated final class PageRenderCache: @unchecked Sendable {
     static let shared = PageRenderCache()
 
+    /// Enough for the pages on screen, their neighbours and a screenful of sidebar thumbnails.
+    static let capacity = 12
+
     private final class Entry {
+        weak var page: NotebookPDFPage?
         let version: Int
         let rendered: RenderedPage?
-        init(version: Int, rendered: RenderedPage?) {
+        init(page: NotebookPDFPage, version: Int, rendered: RenderedPage?) {
+            self.page = page
             self.version = version
             self.rendered = rendered
         }
     }
 
     private let lock = NSLock()
-    private let entries = NSMapTable<NotebookPDFPage, Entry>.weakToStrongObjects()
+    private var entries: [ObjectIdentifier: Entry] = [:]
+    /// Least recently used first.
+    private var order: [ObjectIdentifier] = []
+
+    /// How many rewritten pages are held right now (for tests).
+    var count: Int { lock.withLock { entries.count } }
 
     fileprivate func replacement(for page: NotebookPDFPage) -> RenderedPage? {
         guard let state = (page.document as? NotebookPDF)?.optionalContent else { return nil }
         let version = state.version
-        lock.lock()
-        if let entry = entries.object(forKey: page), entry.version == version {
-            lock.unlock()
-            return entry.rendered
+        let key = ObjectIdentifier(page)
+        let hit: RenderedPage?? = lock.withLock {
+            guard let entry = entries[key], entry.page === page, entry.version == version else { return nil }
+            touch(key)
+            return .some(entry.rendered)
         }
-        lock.unlock()
+        if let hit { return hit }
         // Built outside the lock: pages render in parallel.
         let rendered = page.makeReplacement(state: state)
-        lock.lock()
-        entries.setObject(Entry(version: version, rendered: rendered), forKey: page)
-        lock.unlock()
+        lock.withLock {
+            entries[key] = Entry(page: page, version: version, rendered: rendered)
+            touch(key)
+            while order.count > Self.capacity {
+                entries[order.removeFirst()] = nil
+            }
+        }
         return rendered
+    }
+
+    /// Marks `key` most recently used. Call with the lock held.
+    private func touch(_ key: ObjectIdentifier) {
+        order.removeAll { $0 == key }
+        order.append(key)
+    }
+
+    func removeAll() {
+        lock.withLock {
+            entries.removeAll()
+            order.removeAll()
+        }
     }
 }

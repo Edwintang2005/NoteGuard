@@ -25,7 +25,19 @@ final class PageSidebar: UIView {
     private let bookmarkList = UITableView(frame: .zero, style: .plain)
     private var bookmarks: [NoteDocument.Bookmark] = []
 
-    private var thumbnails: [ObjectIdentifier: UIImage] = [:]
+    /// Drawn thumbnails, limited by memory (the system also empties it under memory pressure).
+    private let thumbnails: NSCache<NSValue, UIImage> = {
+        let cache = NSCache<NSValue, UIImage>()
+        cache.totalCostLimit = 48 * 1024 * 1024
+        return cache
+    }()
+    /// Thumbnails are drawn one at a time off the main thread, so scrolling never waits for them.
+    private let renderQueue = DispatchQueue(label: "NoteGuard.thumbnails", qos: .userInitiated)
+    private var rendering = Set<ObjectIdentifier>()
+    /// Bumped when a page's thumbnail goes stale, so a drawing started before that is thrown away.
+    private var versions: [ObjectIdentifier: Int] = [:]
+    /// Bookmarked pages, so cells don't each walk the whole outline.
+    private var bookmarkedPages = Set<ObjectIdentifier>()
     private var pendingInvalidations = Set<ObjectIdentifier>()
     private var invalidationTimer: Timer?
 
@@ -92,13 +104,15 @@ final class PageSidebar: UIView {
     // MARK: Updates
 
     func reloadPages() {
+        bookmarkedPages = Set(document.bookmarks.map { ObjectIdentifier($0.page) })
         pages.reloadData()
         updateHighlight()
     }
 
     /// After the whole document was replaced: forget every cached thumbnail.
     func reloadAll() {
-        thumbnails.removeAll()
+        thumbnails.removeAllObjects()
+        versions.removeAll()
         pendingInvalidations.removeAll()
         reloadPages()
         reloadBookmarks()
@@ -106,6 +120,7 @@ final class PageSidebar: UIView {
 
     func reloadBookmarks() {
         bookmarks = document.bookmarks
+        bookmarkedPages = Set(bookmarks.map { ObjectIdentifier($0.page) })
         bookmarkList.reloadData()
     }
 
@@ -124,11 +139,12 @@ final class PageSidebar: UIView {
         invalidationTimer = nil
         guard !isHidden else { return } // thumbnails rebuild lazily when shown
         var paths: [IndexPath] = []
-        for key in pendingInvalidations {
-            thumbnails[key] = nil
-            if let index = (0..<document.pdf.pageCount).first(where: { document.pdf.page(at: $0).map(ObjectIdentifier.init) == key }) {
-                paths.append(IndexPath(item: index, section: 0))
-            }
+        // One pass over the pages, not one per stale thumbnail (a reveal-link tap marks them all).
+        for index in 0..<document.pdf.pageCount {
+            guard let page = document.pdf.page(at: index), pendingInvalidations.contains(ObjectIdentifier(page)) else { continue }
+            thumbnails.removeObject(forKey: Self.key(page))
+            versions[ObjectIdentifier(page), default: 0] += 1
+            paths.append(IndexPath(item: index, section: 0))
         }
         pendingInvalidations.removeAll()
         let visible = Set(pages.indexPathsForVisibleItems)
@@ -139,7 +155,12 @@ final class PageSidebar: UIView {
     override var isHidden: Bool {
         didSet {
             guard !isHidden, oldValue else { return }
-            for key in pendingInvalidations { thumbnails[key] = nil }
+            for index in 0..<document.pdf.pageCount {
+                if let page = document.pdf.page(at: index), pendingInvalidations.contains(ObjectIdentifier(page)) {
+                    thumbnails.removeObject(forKey: Self.key(page))
+                    versions[ObjectIdentifier(page), default: 0] += 1
+                }
+            }
             pendingInvalidations.removeAll()
             reloadPages()
         }
@@ -167,17 +188,47 @@ final class PageSidebar: UIView {
 
     // MARK: Thumbnails
 
-    private func thumbnail(for page: PDFPage) -> UIImage {
-        let key = ObjectIdentifier(page)
-        if let cached = thumbnails[key] { return cached }
-        let image = Self.renderThumbnail(page: page, drawing: document.drawings[key], width: thumbnailWidth,
-                                         screenScale: traitCollection.displayScale)
-        thumbnails[key] = image
-        return image
+    private static func key(_ page: PDFPage) -> NSValue { NSValue(nonretainedObject: page) }
+
+    /// The cached thumbnail, or nil while it's being drawn (the cell shows a blank page meanwhile
+    /// and is updated when the drawing is done).
+    private func thumbnail(for page: PDFPage) -> UIImage? {
+        if let cached = thumbnails.object(forKey: Self.key(page)) { return cached }
+        let id = ObjectIdentifier(page)
+        guard !rendering.contains(id) else { return nil }
+        rendering.insert(id)
+        let drawing = document.drawings[id]
+        let version = versions[id, default: 0]
+        let width = thumbnailWidth, scale = traitCollection.displayScale
+        nonisolated(unsafe) let unsafePage = page
+        renderQueue.async { [weak self] in
+            let image = Self.renderThumbnail(page: unsafePage, drawing: drawing, width: width, screenScale: scale)
+            DispatchQueue.main.async {
+                self?.thumbnailDrawn(image, for: unsafePage, version: version)
+            }
+        }
+        return nil
+    }
+
+    private func thumbnailDrawn(_ image: UIImage, for page: PDFPage, version: Int) {
+        let id = ObjectIdentifier(page)
+        rendering.remove(id)
+        guard version == versions[id, default: 0] else {
+            // The page changed while this was being drawn: draw it again.
+            if let index = document.index(of: page) { pages.reloadItems(at: [IndexPath(item: index, section: 0)]) }
+            return
+        }
+        let cost = Int(image.size.width * image.size.height * image.scale * image.scale * 4)
+        thumbnails.setObject(image, forKey: Self.key(page), cost: cost)
+        if let index = document.index(of: page),
+           let cell = pages.cellForItem(at: IndexPath(item: index, section: 0)) as? PageCell {
+            cell.setImage(image)
+        }
     }
 
     /// The page (with its text boxes and images) plus its handwriting, at `width` points wide.
-    static func renderThumbnail(page: PDFPage, drawing: PKDrawing?, width: CGFloat, screenScale: CGFloat) -> UIImage {
+    /// Safe off the main thread.
+    nonisolated static func renderThumbnail(page: PDFPage, drawing: PKDrawing?, width: CGFloat, screenScale: CGFloat) -> UIImage {
         let crop = page.bounds(for: .cropBox)
         let scale = width / max(crop.width, 1)
         let size = CGSize(width: width, height: (crop.height * scale).rounded())
@@ -216,7 +267,7 @@ extension PageSidebar: UICollectionViewDataSource, UICollectionViewDelegateFlowL
         let cell = collectionView.dequeueReusableCell(withReuseIdentifier: PageCell.reuseID, for: indexPath) as! PageCell
         if let page = document.pdf.page(at: indexPath.item) {
             cell.configure(image: thumbnail(for: page), number: indexPath.item + 1,
-                           bookmarked: document.bookmark(for: page) != nil)
+                           bookmarked: bookmarkedPages.contains(ObjectIdentifier(page)))
             cell.isCurrent = page === currentPage
         }
         return cell
@@ -360,9 +411,16 @@ private final class PageCell: UICollectionViewCell {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    func configure(image: UIImage, number: Int, bookmarked: Bool) {
+    func configure(image: UIImage?, number: Int, bookmarked: Bool) {
         imageView.image = image
+        imageView.backgroundColor = .white // a blank page until the thumbnail is drawn
         label.text = "\(number)"
         bookmark.isHidden = !bookmarked
+        accessibilityLabel = "Page \(number)" + (bookmarked ? ", bookmarked" : "")
+        isAccessibilityElement = true
+    }
+
+    func setImage(_ image: UIImage) {
+        imageView.image = image
     }
 }
