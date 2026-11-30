@@ -164,7 +164,7 @@ nonisolated enum PDFSerializer {
 
     static func nameToken(_ name: String) -> String {
         var text = "/"
-        for byte in name.utf8 {
+        for byte in PDFName.encode(name) {
             if byte > 0x20, byte < 0x7F, PDFLexer.isRegular(byte), byte != UInt8(ascii: "#") {
                 text.append(Character(UnicodeScalar(byte)))
             } else {
@@ -172,6 +172,39 @@ nonisolated enum PDFSerializer {
             }
         }
         return text
+    }
+}
+
+/// PDF names are bytes, usually but not always UTF-8 (older files use Latin-1 or a code page).
+/// Names that aren't valid UTF-8 are held one byte per character in a private-use range, so they
+/// come back out byte for byte and resource lookups still match.
+nonisolated enum PDFName {
+    private static let rawBase: UInt32 = 0xF700
+
+    static func decode(_ bytes: [UInt8]) -> String {
+        if let text = String(validating: bytes, as: UTF8.self) { return text }
+        var scalars = String.UnicodeScalarView()
+        for byte in bytes { scalars.append(Unicode.Scalar(rawBase + UInt32(byte))!) }
+        return String(scalars)
+    }
+
+    static func encode(_ name: String) -> [UInt8] {
+        let scalars = name.unicodeScalars
+        if !scalars.isEmpty, scalars.allSatisfy({ $0.value >= rawBase && $0.value <= rawBase + 0xFF }) {
+            return scalars.map { UInt8($0.value - rawBase) }
+        }
+        return Array(name.utf8)
+    }
+
+    /// A name from CoreGraphics (a C string of the raw bytes).
+    static func decode(cString: UnsafePointer<CChar>) -> String {
+        decode(Array(UnsafeBufferPointer(start: cString, count: strlen(cString))).map { UInt8(bitPattern: $0) })
+    }
+
+    /// Calls `body` with the name's raw bytes as a C string, for CoreGraphics lookups.
+    static func withCString<R>(_ name: String, _ body: (UnsafePointer<CChar>) -> R) -> R {
+        let bytes = encode(name).map { CChar(bitPattern: $0) } + [0]
+        return bytes.withUnsafeBufferPointer { body($0.baseAddress!) }
     }
 }
 
@@ -387,7 +420,7 @@ nonisolated struct PDFLexer {
                 index += 1
             }
         }
-        return String(decoding: raw, as: UTF8.self)
+        return PDFName.decode(raw)
     }
 
     private mutating func literalString() -> [UInt8] {

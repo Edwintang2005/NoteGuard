@@ -9,6 +9,9 @@ import CoreGraphics
 nonisolated final class OptionalContentState: @unchecked Sendable {
     private let lock = NSLock()
     private var hidden: Set<OpaquePointer> = []
+    /// Radio-button groups (`/RBGroups`): turning one layer of a group on turns the others off,
+    /// which is how "only one pop-up open at a time" slides work.
+    private var radioGroups: [[OpaquePointer]] = []
     private var _version = 0
     /// Whether the document defines any layers at all.
     let hasLayers: Bool
@@ -36,6 +39,15 @@ nonisolated final class OptionalContentState: @unchecked Sendable {
             hidden = Set((config.array("OFF")?.dictionaries() ?? []).map(\.identity))
         }
 
+        if let groups = config.array("RBGroups") {
+            for index in 0..<CGPDFArrayGetCount(groups) {
+                var members: CGPDFArrayRef?
+                if CGPDFArrayGetArray(groups, index, &members), let members {
+                    radioGroups.append(members.dictionaries().map(\.identity))
+                }
+            }
+        }
+
         // Automatic states for on-screen viewing (e.g. "print only" layers).
         for entry in config.array("AS")?.dictionaries() ?? [] where entry.name("Event") == "View" {
             for group in entry.array("OCGs")?.dictionaries() ?? [] {
@@ -54,6 +66,10 @@ nonisolated final class OptionalContentState: @unchecked Sendable {
 
     /// For an `/OC` value: a layer (OCG) or a membership dictionary (OCMD).
     func isHidden(optionalContent dict: CGPDFDictionaryRef) -> Bool {
+        // A visibility expression, when present, decides on its own (PDF 1.6).
+        if let expression = dict.array("VE") {
+            return !isVisible(expression: expression)
+        }
         if dict.name("Type") == "OCMD" || dict.object("OCGs") != nil {
             var groups: [CGPDFDictionaryRef] = []
             if let single = dict.dictionary("OCGs") {
@@ -73,12 +89,45 @@ nonisolated final class OptionalContentState: @unchecked Sendable {
         return isHidden(group: dict)
     }
 
+    /// Evaluates `[/And …]`, `[/Or …]` or `[/Not x]`, whose operands are layers or nested
+    /// expressions. Unknown forms count as visible, so content is never hidden by mistake.
+    private func isVisible(expression: CGPDFArrayRef, depth: Int = 0) -> Bool {
+        guard depth < 32, CGPDFArrayGetCount(expression) > 0 else { return true }
+        var op: UnsafePointer<CChar>?
+        guard CGPDFArrayGetName(expression, 0, &op), let op else { return true }
+        var operands: [Bool] = []
+        for index in 1..<CGPDFArrayGetCount(expression) {
+            var group: CGPDFDictionaryRef?
+            var nested: CGPDFArrayRef?
+            if CGPDFArrayGetDictionary(expression, index, &group), let group {
+                operands.append(!isHidden(group: group))
+            } else if CGPDFArrayGetArray(expression, index, &nested), let nested {
+                operands.append(isVisible(expression: nested, depth: depth + 1))
+            }
+        }
+        switch String(cString: op) {
+        case "And": return operands.allSatisfy { $0 }
+        case "Or": return operands.contains(true)
+        case "Not": return !(operands.first ?? false)
+        default: return true
+        }
+    }
+
     // MARK: Changes
 
     /// Applies a `/SetOCGState` action's `/State` array: a list of `/ON`, `/OFF` or `/Toggle`, each
     /// followed by the layers it applies to.
-    func apply(stateArray: CGPDFArrayRef) {
+    /// `preserveRadioGroups` is the action's `/PreserveRB` (default true): turning a layer on turns
+    /// off the other layers of its radio-button groups.
+    func apply(stateArray: CGPDFArrayRef, preserveRadioGroups: Bool = true) {
         lock.lock(); defer { lock.unlock() }
+        func turnOn(_ id: OpaquePointer) {
+            hidden.remove(id)
+            guard preserveRadioGroups else { return }
+            for group in radioGroups where group.contains(id) {
+                for other in group where other != id { hidden.insert(other) }
+            }
+        }
         var mode = "Toggle"
         for index in 0..<CGPDFArrayGetCount(stateArray) {
             var name: UnsafePointer<CChar>?
@@ -89,10 +138,10 @@ nonisolated final class OptionalContentState: @unchecked Sendable {
             var group: CGPDFDictionaryRef?
             guard CGPDFArrayGetDictionary(stateArray, index, &group), let group else { continue }
             switch mode {
-            case "ON": hidden.remove(group.identity)
+            case "ON": turnOn(group.identity)
             case "OFF": hidden.insert(group.identity)
             default:
-                if hidden.contains(group.identity) { hidden.remove(group.identity) } else { hidden.insert(group.identity) }
+                if hidden.contains(group.identity) { turnOn(group.identity) } else { hidden.insert(group.identity) }
             }
         }
         _version += 1
@@ -107,27 +156,27 @@ nonisolated extension CGPDFDictionaryRef {
 
     func dictionary(_ key: String) -> CGPDFDictionaryRef? {
         var value: CGPDFDictionaryRef?
-        return CGPDFDictionaryGetDictionary(self, key, &value) ? value : nil
+        return PDFName.withCString(key) { CGPDFDictionaryGetDictionary(self, $0, &value) } ? value : nil
     }
 
     func array(_ key: String) -> CGPDFArrayRef? {
         var value: CGPDFArrayRef?
-        return CGPDFDictionaryGetArray(self, key, &value) ? value : nil
+        return PDFName.withCString(key) { CGPDFDictionaryGetArray(self, $0, &value) } ? value : nil
     }
 
     func stream(_ key: String) -> CGPDFStreamRef? {
         var value: CGPDFStreamRef?
-        return CGPDFDictionaryGetStream(self, key, &value) ? value : nil
+        return PDFName.withCString(key) { CGPDFDictionaryGetStream(self, $0, &value) } ? value : nil
     }
 
     func name(_ key: String) -> String? {
         var value: UnsafePointer<CChar>?
-        return CGPDFDictionaryGetName(self, key, &value) ? value.map { String(cString: $0) } : nil
+        return PDFName.withCString(key) { CGPDFDictionaryGetName(self, $0, &value) } ? value.map(PDFName.decode(cString:)) : nil
     }
 
     func object(_ key: String) -> CGPDFObjectRef? {
         var value: CGPDFObjectRef?
-        return CGPDFDictionaryGetObject(self, key, &value) ? value : nil
+        return PDFName.withCString(key) { CGPDFDictionaryGetObject(self, $0, &value) } ? value : nil
     }
 
     func numbers(_ key: String) -> [CGFloat] {

@@ -48,11 +48,40 @@ nonisolated private struct Rewriter {
     var output: [UInt8] = []
     var changed = false
 
+    /// One operation inside a text object, with the render mode it was shown in.
+    private struct TextItem {
+        var op: Operation
+        var mode = 0
+        var hidden = false
+        var isShow: Bool { Rewriter.showOperators.contains(op.name) }
+    }
+
+    /// Text shown in a clipping mode whose clip is in force: kept so it can be drawn when the clip
+    /// is painted through.
+    private struct ClipText {
+        /// Text-state operators (font, spacing…) in force when the text began.
+        var prefix: [UInt8]
+        var items: [TextItem]
+    }
+
     private struct GraphicsState {
         var renderMode = 0
-        /// Bodies of text objects shown in a clipping mode at this level (their clip is in force).
-        var clipTexts: [[UInt8]] = []
+        var clipTexts: [ClipText] = []
+        /// Latest text-state operator of each kind (`Tf`, `Tc`…), as source bytes.
+        var textState: [String: [UInt8]] = [:]
     }
+
+    static let showOperators: Set<String> = ["Tj", "TJ", "'", "\""]
+    private static let textStateOperators = ["Tf", "Tc", "Tw", "Tz", "TL", "Ts"]
+    private static let pathOperators: Set<String> = ["m", "l", "c", "v", "y", "h", "re", "W", "W*"]
+    private static let paintOperators: Set<String> = ["f", "F", "f*", "B", "B*", "b", "b*", "S", "s", "n"]
+    /// Operators that only change the graphics state. Inside a hidden layer these are still
+    /// written, since content after the layer may rely on them.
+    private static let stateOperators: Set<String> = [
+        "q", "Q", "cm", "w", "J", "j", "M", "d", "ri", "i", "gs",
+        "CS", "cs", "SC", "SCN", "sc", "scn", "G", "g", "RG", "rg", "K", "k",
+        "Tc", "Tw", "Tz", "TL", "Tf", "Tr", "Ts", "BX", "EX", "d0", "d1",
+    ]
 
     private var states = [GraphicsState()]
     /// Inside a hidden layer: how many marked-content sections deep.
@@ -60,13 +89,13 @@ nonisolated private struct Rewriter {
 
     // Text object being collected (BT … ET).
     private var inText = false
-    private var textOps: [Operation] = []
+    private var textItems: [TextItem] = []
+    private var textPrefix: [UInt8] = []
     private var textShownInClipMode = false
-    private var textShownVisibly = false
+    private var textHasHidden = false
 
-    // Path being built since the last painting operator.
+    // Path being built since the last painting operator (including any W / W* clip).
     private var pathOps: [Operation] = []
-    private var pathIsHuge = false
 
     init(source: [UInt8], hooks: ContentStreamRewriter.Hooks) {
         self.source = source
@@ -79,66 +108,88 @@ nonisolated private struct Rewriter {
         set { states[states.count - 1] = newValue }
     }
 
+    private var hidden: Bool { hiddenDepth > 0 }
+
     mutating func run() {
         var lexer = ContentLexer(bytes: source)
         while let op = lexer.next() { handle(op) }
         // Unbalanced streams: write whatever is still buffered.
-        for op in textOps { emit(op) }
+        for item in textItems { emit(item.op) }
         for op in pathOps { emit(op) }
     }
 
-    private mutating func handle(_ op: Operation) {
-        // Hidden layer: drop everything up to the matching EMC.
-        if hiddenDepth > 0 {
-            changed = true
+    /// Whether `op` opens a marked-content section belonging to a hidden layer.
+    private func opensHiddenLayer(_ op: Operation) -> Bool {
+        guard op.name == "BDC", op.operands.count >= 2, case .name("OC") = op.operands[0],
+              case let .name(property) = op.operands[1] else { return false }
+        return hooks.isPropertyHidden(property)
+    }
+
+    /// Tracks marked content while hidden, and enters a hidden layer. Returns true if `op` was
+    /// consumed (dropped).
+    private mutating func handleMarkedContent(_ op: Operation) -> Bool {
+        if hidden {
             switch op.name {
             case "BDC", "BMC": hiddenDepth += 1
             case "EMC": hiddenDepth -= 1
-            default: break
+            default: return false
             }
-            return
+            changed = true
+            return true
         }
+        if opensHiddenLayer(op) {
+            hiddenDepth = 1
+            changed = true
+            return true
+        }
+        return false
+    }
 
+    private mutating func trackState(_ op: Operation) {
+        switch op.name {
+        case "q": states.append(state)
+        case "Q": if states.count > 1 { states.removeLast() }
+        case "Tr": if let mode = op.operands.first?.number { state.renderMode = Int(mode) }
+        case let name where Self.textStateOperators.contains(name):
+            state.textState[name] = Array(source[op.range]) + [0x0A]
+        default: break
+        }
+    }
+
+    private mutating func handle(_ op: Operation) {
         if inText {
             collectText(op)
             return
         }
+        if handleMarkedContent(op) { return }
 
         switch op.name {
-        case "BDC":
-            if op.operands.count >= 2, case .name("OC") = op.operands[0],
-               case let .name(property) = op.operands[1], hooks.isPropertyHidden(property) {
-                hiddenDepth = 1
-                changed = true
-                return
-            }
-            emit(op)
-        case "q":
-            states.append(state)
-            emit(op)
-        case "Q":
-            if states.count > 1 { states.removeLast() }
-            emit(op)
-        case "Tr":
-            if let mode = op.operands.first?.number { state.renderMode = Int(mode) }
-            emit(op)
         case "BT":
             inText = true
-            textOps = [op]
+            textItems = [TextItem(op: op)]
+            textPrefix = Self.textStateOperators.flatMap { state.textState[$0] ?? [] }
             textShownInClipMode = false
-            textShownVisibly = false
-        case "Do":
-            if case let .name(name)? = op.operands.first, hooks.isXObjectHidden(name) {
+            textHasHidden = false
+        case "Do", "sh", "BI":
+            if hidden {
+                changed = true
+            } else if op.name == "Do", case let .name(name)? = op.operands.first, hooks.isXObjectHidden(name) {
+                changed = true
+            } else if !state.clipTexts.isEmpty {
+                paintThroughTextClip(op)
+            } else {
+                emit(op)
+            }
+        case let name where Self.pathOperators.contains(name):
+            pathOps.append(op)
+        case let name where Self.paintOperators.contains(name):
+            paint(op)
+        default:
+            if hidden && !Self.stateOperators.contains(op.name) {
                 changed = true
                 return
             }
-            emit(op)
-        case "m", "l", "c", "v", "y", "h", "re":
-            pathOps.append(op)
-            if op.operands.contains(where: { abs($0.number ?? 0) > 20_000 }) { pathIsHuge = true }
-        case "f", "F", "f*", "B", "B*", "b", "b*", "S", "s", "n":
-            paint(op)
-        default:
+            trackState(op)
             emit(op)
         }
     }
@@ -146,59 +197,107 @@ nonisolated private struct Rewriter {
     // MARK: Text
 
     private mutating func collectText(_ op: Operation) {
-        switch op.name {
-        case "Tr":
-            if let mode = op.operands.first?.number { state.renderMode = Int(mode) }
-            textOps.append(op)
-        case "Tj", "TJ", "'", "\"":
-            if state.renderMode >= 4 { textShownInClipMode = true } else { textShownVisibly = true }
-            textOps.append(op)
-        case "ET":
-            textOps.append(op)
-            finishText()
-        default:
-            textOps.append(op)
+        // Marked content inside a text object: hidden text is kept as invisible text (mode 3), so
+        // the text after it still lands where it should.
+        if op.name == "BDC" || op.name == "BMC" || op.name == "EMC", hidden || opensHiddenLayer(op) {
+            _ = handleMarkedContent(op)
+            textHasHidden = true
+            return
         }
+        trackState(op)
+        var item = TextItem(op: op)
+        if item.isShow {
+            item.mode = state.renderMode
+            item.hidden = hidden
+            if hidden {
+                textHasHidden = true
+            } else if state.renderMode >= 4 {
+                textShownInClipMode = true
+            }
+        }
+        textItems.append(item)
+        if op.name == "ET" { finishText() }
     }
 
     private mutating func finishText() {
         inText = false
-        defer { textOps = [] }
-        guard textShownInClipMode else {
-            for op in textOps { emit(op) }
+        defer { textItems = [] }
+        guard textShownInClipMode || textHasHidden else {
+            for item in textItems { emit(item.op) }
             return
         }
         changed = true
-        // The text's body without BT/ET and without render-mode changes, for drawing it later.
-        var body: [UInt8] = []
-        for op in textOps.dropFirst().dropLast() where op.name != "Tr" {
-            body.append(contentsOf: source[op.range])
-            body.append(0x0A)
+        let inner = Array(textItems.dropFirst().dropLast())
+        // The text as it looks, without the clip: clipping modes 4–6 also paint (as 0–2), 7 only
+        // clips (so is invisible, 3). Not wrapped in q/Q, so font and spacing changes carry on.
+        append("BT\n")
+        render(inner) { item in
+            if item.hidden { return 3 }
+            return item.mode < 4 ? item.mode : (item.mode == 7 ? 3 : item.mode - 4)
         }
-        state.clipTexts.append(body)
-        // Modes 4–6 also paint the text; keep that part (as mode 0–2) without the clip.
-        if textShownVisibly || state.renderMode < 7 {
-            let visibleMode = max(0, min(state.renderMode - 4, 2))
-            append("q BT \(visibleMode) Tr\n")
-            output.append(contentsOf: body)
+        append("ET\n\(state.renderMode) Tr\n")
+        if textShownInClipMode {
+            state.clipTexts.append(ClipText(prefix: textPrefix, items: inner))
+        }
+    }
+
+    /// Writes text operations, setting each show's render mode to `mode(item)` and leaving out the
+    /// original `Tr` operators.
+    private mutating func render(_ items: [TextItem], mode: (TextItem) -> Int) {
+        var current: Int?
+        for item in items where item.op.name != "Tr" {
+            if item.isShow {
+                let m = mode(item)
+                if m != current {
+                    append("\(m) Tr\n")
+                    current = m
+                }
+            }
+            emit(item.op)
+        }
+    }
+
+    /// Draws the clip-mode text in force, with only its clipping glyphs visible.
+    private mutating func drawClipTexts(mode: Int) {
+        for clip in state.clipTexts {
+            append("q BT\n")
+            output.append(contentsOf: clip.prefix)
+            render(clip.items) { ($0.hidden || $0.mode < 4) ? 3 : mode }
             append("ET Q\n")
         }
+    }
+
+    /// An image, shading or form drawn while clip-mode text limits it: re-create that clip
+    /// around just this operation.
+    private mutating func paintThroughTextClip(_ op: Operation) {
+        changed = true
+        append("q\n")
+        drawClipTexts(mode: 7)
+        emit(op)
+        append("Q\n")
     }
 
     // MARK: Paths
 
     private mutating func paint(_ op: Operation) {
-        defer {
-            pathOps = []
-            pathIsHuge = false
+        defer { pathOps = [] }
+        let clips = pathOps.contains { $0.name == "W" || $0.name == "W*" }
+        if hidden {
+            // Drop the painting, but keep a clip the layer sets for what follows.
+            changed = true
+            if clips {
+                for path in pathOps { emit(path) }
+                append("n\n")
+            }
+            return
         }
-        let clipTexts = state.clipTexts
-        guard pathIsHuge, !clipTexts.isEmpty, op.name != "n" else {
+        guard !state.clipTexts.isEmpty, op.name != "n" else {
             for path in pathOps { emit(path) }
             emit(op)
             return
         }
-        // A page-flooding fill meant to colour clip-mode text: draw that text in the colour instead.
+        // A fill limited to clip-mode text (how LaTeX colours link text): draw that text in the
+        // colour instead, since Apple's renderer can lose the clip and paint the whole shape.
         changed = true
         let mode: Int
         switch op.name {
@@ -206,10 +305,10 @@ nonisolated private struct Rewriter {
         case "B", "B*", "b", "b*": mode = 2
         default: mode = 0
         }
-        for body in clipTexts {
-            append("q BT \(mode) Tr\n")
-            output.append(contentsOf: body)
-            append("ET Q\n")
+        drawClipTexts(mode: mode)
+        if clips {
+            for path in pathOps { emit(path) }
+            append("n\n")
         }
     }
 
@@ -267,7 +366,7 @@ nonisolated struct ContentLexer {
                 index += 1
                 let nameStart = index
                 while index < bytes.count, Self.isRegular(bytes[index]) { index += 1 }
-                operands.append(.name(String(decoding: bytes[nameStart..<index], as: UTF8.self)))
+                operands.append(.name(Self.name(bytes[nameStart..<index])))
             case UInt8(ascii: "("):
                 skipLiteralString()
                 operands.append(.other)
@@ -391,6 +490,23 @@ nonisolated struct ContentLexer {
             index += 1
         }
         index = bytes.count
+    }
+
+    /// A name's characters with `#xx` escapes decoded.
+    static func name(_ raw: ArraySlice<UInt8>) -> String {
+        var out: [UInt8] = []
+        var i = raw.startIndex
+        while i < raw.endIndex {
+            if raw[i] == UInt8(ascii: "#"), i + 2 < raw.endIndex,
+               let value = UInt8(String(decoding: raw[(i + 1)...(i + 2)], as: UTF8.self), radix: 16) {
+                out.append(value)
+                i += 3
+            } else {
+                out.append(raw[i])
+                i += 1
+            }
+        }
+        return PDFName.decode(out)
     }
 
     // MARK: Character classes

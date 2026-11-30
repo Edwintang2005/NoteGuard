@@ -91,6 +91,19 @@ func handmadePDF(annotations: [String], extra: [String] = []) -> Data {
     ]
     objects += annotations.map { "<< \($0) >>" }
     objects += extra
+    return pdfData(objects: objects)
+}
+
+/// A PDF made of `objects` (sources without `obj`/`endobj`), numbered from 1; object 1 is the
+/// catalog. Streams can be written as `<< … >>` followed by `STREAM:` and their content, and get
+/// their /Length filled in.
+func pdfData(objects: [String]) -> Data {
+    let objects = objects.map { object -> String in
+        guard let range = object.range(of: " STREAM:") else { return object }
+        let dict = object[..<range.lowerBound].dropLast(2) // without the closing >>
+        let content = object[range.upperBound...]
+        return "\(dict) /Length \(content.utf8.count) >>\nstream\n\(content)\nendstream"
+    }
     var file = "%PDF-1.5\n"
     var offsets: [Int] = []
     for (index, object) in objects.enumerated() {

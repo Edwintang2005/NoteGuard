@@ -23,9 +23,16 @@ nonisolated final class NotebookPDF: PDFDocument, @unchecked Sendable {
 
     override var pageClass: AnyClass { NotebookPDFPage.self }
 
-    /// The `/State` array of a link's "set layer state" action, if it has one.
-    func layerToggle(for link: PDFAnnotation, on page: PDFPage) -> CGPDFArrayRef? {
-        guard optionalContent.hasLayers, let annots = page.pageRef?.dictionary?.array("Annots") else { return nil }
+    /// One "set layer state" step of a link's action.
+    struct LayerChange {
+        let state: CGPDFArrayRef
+        let preserveRadioGroups: Bool
+    }
+
+    /// The "set layer state" steps of a link's action, including any chained after other steps
+    /// with `/Next`. Empty if the link doesn't change layers.
+    func layerChanges(for link: PDFAnnotation, on page: PDFPage) -> [LayerChange] {
+        guard optionalContent.hasLayers, let annots = page.pageRef?.dictionary?.array("Annots") else { return [] }
         let target = link.bounds
         for annotation in annots.dictionaries() where annotation.name("Subtype") == "Link" {
             let r = annotation.numbers("Rect")
@@ -33,10 +40,27 @@ nonisolated final class NotebookPDF: PDFDocument, @unchecked Sendable {
             let rect = CGRect(x: min(r[0], r[2]), y: min(r[1], r[3]), width: abs(r[2] - r[0]), height: abs(r[3] - r[1]))
             guard abs(rect.minX - target.minX) < 0.5, abs(rect.minY - target.minY) < 0.5,
                   abs(rect.width - target.width) < 0.5, abs(rect.height - target.height) < 0.5,
-                  let action = annotation.dictionary("A"), action.name("S") == "SetOCGState" else { continue }
-            return action.array("State")
+                  let action = annotation.dictionary("A") else { continue }
+            var changes: [LayerChange] = []
+            collect(action, into: &changes, depth: 0)
+            if !changes.isEmpty { return changes }
         }
-        return nil
+        return []
+    }
+
+    private func collect(_ action: CGPDFDictionaryRef, into changes: inout [LayerChange], depth: Int) {
+        guard depth < 16 else { return }
+        if action.name("S") == "SetOCGState", let state = action.array("State") {
+            var preserve = true
+            var flag = false
+            if CGPDFDictionaryGetBoolean(action, "PreserveRB", &flag) { preserve = flag }
+            changes.append(LayerChange(state: state, preserveRadioGroups: preserve))
+        }
+        if let next = action.dictionary("Next") {
+            collect(next, into: &changes, depth: depth + 1)
+        } else if let list = action.array("Next") {
+            for next in list.dictionaries() { collect(next, into: &changes, depth: depth + 1) }
+        }
     }
 }
 
@@ -62,11 +86,30 @@ nonisolated final class NotebookPDFPage: PDFPage, @unchecked Sendable {
         context.restoreGState()
     }
 
+    /// Whether any XObject the page uses belongs to a layer.
+    private static func hasLayeredXObject(_ resources: CGPDFDictionaryRef?) -> Bool {
+        guard let xobjects = resources?.dictionary("XObject") else { return false }
+        var found = false
+        CGPDFDictionaryApplyBlock(xobjects, { _, object, _ in
+            var stream: CGPDFStreamRef?
+            if CGPDFObjectGetValue(object, .stream, &stream), let stream,
+               let dict = CGPDFStreamGetDictionary(stream), dict.object("OC") != nil {
+                found = true
+                return false
+            }
+            return true
+        }, nil)
+        return found
+    }
+
     fileprivate func makeReplacement(state: OptionalContentState) -> RenderedPage? {
         guard let source = pageRef else { return nil }
         let content = source.contentBytes()
-        guard ContentStreamRewriter.mightNeedRewrite(content) else { return nil }
         let resources = source.inheritedDictionary("Resources")
+        // Layers can also be attached to a whole embedded graphic (an XObject with /OC), with no
+        // marker in the page's own content.
+        let xobjectLayers = state.hasLayers && Self.hasLayeredXObject(resources)
+        guard xobjectLayers || ContentStreamRewriter.mightNeedRewrite(content) else { return nil }
         let hooks = ContentStreamRewriter.Hooks(
             isPropertyHidden: { name in
                 guard let dict = resources?.dictionary("Properties")?.dictionary(name) else { return false }
@@ -81,7 +124,7 @@ nonisolated final class NotebookPDFPage: PDFPage, @unchecked Sendable {
         )
         // Apple's renderer applies a layer's starting state but never a change to it, so once a
         // layered page has been rewritten it always draws through here, even when nothing is hidden.
-        let layered = state.hasLayers && ContentStreamRewriter.usesOptionalContent(content)
+        let layered = state.hasLayers && (xobjectLayers || ContentStreamRewriter.usesOptionalContent(content))
         guard let rewritten = ContentStreamRewriter.rewrite(content, hooks: hooks) ?? (layered ? content : nil),
               let data = PageExtractor.makePDF(from: source, content: rewritten),
               let provider = CGDataProvider(data: data as CFData),

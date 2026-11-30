@@ -13,9 +13,14 @@ struct PerformanceTests {
         var strokes: [PKStroke] = []
         for line in 0..<lines {
             for word in 0..<wordsPerLine {
-                let x0 = 50 + Double(word) * 80, y0 = 90 + Double(line) * 28
-                let points = (0..<40).map { i in
-                    CGPoint(x: x0 + Double(i) * 1.6, y: y0 + sin(Double(i) * 0.9) * 6 + Double(i % 7))
+                let x0: Double = 50 + Double(word) * 80
+                let y0: Double = 90 + Double(line) * 28
+                // Kept as separate typed steps: the one-line form times out the type checker on CI.
+                let points: [CGPoint] = (0..<40).map { (i: Int) -> CGPoint in
+                    let t = Double(i)
+                    let wave: Double = sin(t * 0.9) * 6
+                    let jitter = Double(i % 7)
+                    return CGPoint(x: x0 + t * 1.6, y: y0 + wave + jitter)
                 }
                 strokes.append(makeStroke(points, width: 2.5))
             }

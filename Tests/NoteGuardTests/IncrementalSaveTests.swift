@@ -125,6 +125,82 @@ struct IncrementalSaveTests {
         _ = await reopened.close()
     }
 
+    /// Bookmarks from the file keep what NoteGuard doesn't edit (colour, style, how they zoom)
+    /// when another bookmark is added.
+    @Test func originalBookmarksKeepTheirAttributes() async throws {
+        let url = try temporaryPDF(pdfData(objects: [
+            "<< /Type /Catalog /Pages 2 0 R /Outlines 5 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >> /Contents 4 0 R >>",
+            "<< >> STREAM:0.9 g 0 0 200 200 re f",
+            "<< /Type /Outlines /First 6 0 R /Last 6 0 R /Count 1 >>",
+            "<< /Title (Chapter) /Parent 5 0 R /Dest [3 0 R /Fit] /C [1 0 0] /F 2 >>",
+        ]))
+        let document = try await open(url)
+        let page = try #require(document.pdf.page(at: 0))
+        document.addBookmark(for: page, label: "Mine")
+        await save(document)
+        _ = await document.close()
+
+        let saved = try PDFFile(bytes: Array(Data(contentsOf: url)))
+        let catalog = try #require(saved.rootReference.flatMap { saved.resolvedDictionary(.reference($0.0, $0.1)) })
+        let outlines = try #require(saved.resolvedDictionary(catalog["Outlines"]))
+        let first = try #require(saved.resolvedDictionary(outlines["First"]))
+        #expect(first["C"] != nil, "colour kept")
+        #expect(first["F"] != nil, "style kept")
+        #expect(saved.resolve(first["Dest"])?.arrayValue?.count == 2, "still /Fit, not rewritten as /XYZ")
+        let second = try #require(saved.resolvedDictionary(first["Next"]))
+        #expect(second["Title"] == .text("Mine"))
+    }
+
+    @Test func duplicatedPagesKeepTheirLinks() async throws {
+        let url = try temporaryPDF(handmadePDF(annotations: [
+            "/Type /Annot /Subtype /Link /Rect [10 10 50 50] /Border [0 0 0] /A << /S /URI /URI (https://example.com/) >>",
+        ]))
+        let document = try await open(url)
+        let page = try #require(document.pdf.page(at: 0))
+        _ = try #require(document.duplicate(page))
+        await save(document)
+        _ = await document.close()
+
+        let reopened = try #require(PDFDocument(url: url))
+        #expect(reopened.pageCount == 2)
+        for index in 0..<2 {
+            let links = try #require(reopened.page(at: index)).annotations.filter { $0.type == "Link" }
+            #expect(links.count == 1, "page \(index + 1) has its link")
+            #expect((links.first?.action as? PDFActionURL)?.url?.absoluteString == "https://example.com/")
+        }
+    }
+
+    /// Names that aren't UTF-8 (older files use Latin-1) must be written back byte for byte, or
+    /// the resources they name can't be found.
+    @Test func namesThatArentUTF8RoundTrip() async throws {
+        let latin1: [UInt8] = [0x49, 0x6D, 0xE9] // "Imé" in Latin-1
+        let name = PDFName.decode(latin1)
+        #expect(PDFName.encode(name) == latin1)
+        #expect(PDFSerializer.nameToken(name) == "/Im#E9")
+        #expect(PDFSerializer.nameToken("Ünï") == "/#C3#9Cn#C3#AF", "UTF-8 names are unchanged")
+
+        // A duplicated page writes its resources afresh; its graphic must still be found.
+        let url = try temporaryPDF(pdfData(objects: [
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /XObject << /Im#E9 5 0 R >> >> /Contents 4 0 R >>",
+            "<< >> STREAM:/Im#E9 Do",
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 200 200] >> STREAM:0 g 0 0 200 200 re f",
+        ]))
+        let document = try await open(url)
+        let original = try #require(document.pdf.page(at: 0))
+        _ = try #require(document.duplicate(original))
+        await save(document)
+        _ = await document.close()
+
+        let saved = try PDFFile(bytes: Array(Data(contentsOf: url)))
+        let copy = try #require(saved.pages().last)
+        let xobjects = try #require(saved.resolvedDictionary(saved.resolvedDictionary(copy.dictionary["Resources"])?["XObject"]))
+        #expect(xobjects[name] != nil, "the resource keeps its exact name")
+    }
+
     /// A page's ink worth of strokes, so its share of the file is easy to see.
     private func scribble(rows: Int = 30) -> PKDrawing {
         PKDrawing(strokes: (0..<rows).map { row in

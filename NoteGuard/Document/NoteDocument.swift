@@ -40,6 +40,9 @@ final class NoteDocument: UIDocument {
     private let inkSaveCache = InkSaveCache()
     /// Bookmarks were added or removed since opening, so the outline must be written out.
     private(set) var outlineChanged = false
+    /// Duplicated page (by identity) → the page it was copied from, so a save can share the
+    /// original's content and keep its links. Holds the pages so identities stay unique.
+    private(set) var duplicateSources: [ObjectIdentifier: (copy: PDFPage, source: PDFPage)] = [:]
 
     /// After pages are inserted, removed or moved (including by undo and redo).
     var onPagesChanged: (() -> Void)?
@@ -91,6 +94,7 @@ final class NoteDocument: UIDocument {
         inkRevisions = [:]
         inkSaveCache.removeAll()
         outlineChanged = false
+        duplicateSources = [:]
         if hasLoaded {
             // UIDocument loads on the main thread; the check is for the rule, not expected to fail.
             dispatchPrecondition(condition: .onQueue(.main))
@@ -110,7 +114,8 @@ final class NoteDocument: UIDocument {
         if let baseline {
             var saver = IncrementalSaver(baseline: baseline, pdf: pdf, drawings: drawings,
                                          editedInk: editedInk, outlineChanged: outlineChanged,
-                                         inkRevisions: inkRevisions, inkCache: inkSaveCache)
+                                         inkRevisions: inkRevisions, inkCache: inkSaveCache,
+                                         duplicateSources: duplicateSources.mapValues(\.source))
             do {
                 return try saver.data()
             } catch {
@@ -208,6 +213,7 @@ extension NoteDocument {
                 copy.addAnnotation(clone)
             }
         }
+        duplicateSources[ObjectIdentifier(copy)] = (copy, page)
         insert(copy, at: index + 1, drawing: drawings[ObjectIdentifier(page)], actionName: "Duplicate Page")
         return copy
     }
