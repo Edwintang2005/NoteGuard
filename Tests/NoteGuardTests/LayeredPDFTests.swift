@@ -124,4 +124,43 @@ struct LayeredPDFTests {
         #expect(darkPixels(reopenedPage) < 50, "the hidden layer is still hidden")
         _ = await again.close()
     }
+
+    /// A deck of `pages` slides, each with content in a layer, like a long Beamer lecture.
+    private func layeredDeck(pages: Int) -> Data {
+        let content = "/OC /L1 BDC 0 g 50 50 100 100 re f EMC 1 0 0 rg 10 10 20 20 re f"
+        var objects = [
+            "<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [4 0 R] /D << /OFF [4 0 R] >> >> >>",
+            "<< /Type /Pages /Kids [\((0..<pages).map { "\($0 + 5) 0 R" }.joined(separator: " "))] /Count \(pages) >>",
+            "<< /Length \(content.utf8.count) >>\nstream\n\(content)\nendstream",
+            "<< /Type /OCG /Name (Square) >>",
+        ]
+        for _ in 0..<pages {
+            objects.append("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /Properties << /L1 4 0 R >> >> /Contents 3 0 R >>")
+        }
+        var file = "%PDF-1.5\n"
+        var offsets: [Int] = []
+        for (index, object) in objects.enumerated() {
+            offsets.append(file.utf8.count)
+            file += "\(index + 1) 0 obj\n\(object)\nendobj\n"
+        }
+        let xref = file.utf8.count
+        file += "xref\n0 \(objects.count + 1)\n0000000000 65535 f \n"
+        for offset in offsets { file += String(format: "%010ld 00000 n \n", offset) }
+        file += "trailer\n<< /Size \(objects.count + 1) /Root 1 0 R >>\nstartxref\n\(xref)\n%%EOF\n"
+        return Data(file.utf8)
+    }
+
+    @Test func aLongDeckKeepsOnlyRecentSlidesInMemory() throws {
+        PageRenderCache.shared.removeAll()
+        let pdf = try #require(NotebookPDF(data: layeredDeck(pages: 60)))
+        for index in 0..<pdf.pageCount {
+            let page = try #require(pdf.page(at: index))
+            #expect(darkPixels(page) < 50, "slide \(index + 1): the hidden layer stays hidden")
+        }
+        #expect(PageRenderCache.shared.count <= PageRenderCache.capacity,
+                "\(PageRenderCache.shared.count) slides held after drawing 60")
+        // A slide that was dropped from the cache still draws correctly when it comes back.
+        #expect(darkPixels(try #require(pdf.page(at: 0))) < 50)
+        PageRenderCache.shared.removeAll()
+    }
 }

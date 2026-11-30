@@ -83,13 +83,19 @@ nonisolated private struct ObjectWriter {
         let number = reserve()
         memo[stream.rawValue] = number
         var format = CGPDFDataFormat.raw
-        let data = (CGPDFStreamCopyData(stream, &format) as Data?) ?? Data()
+        var data = (CGPDFStreamCopyData(stream, &format) as Data?) ?? Data()
         var skipped: Set<String> = ["Parent", "Length", "Filter", "DecodeParms"]
         var extra = ""
         switch format {
         case .jpegEncoded: extra = "/Filter /DCTDecode"
         case .JPEG2000: extra = "/Filter /JPXDecode"
-        default: break
+        default:
+            // Decoded fonts and images can be many times their stored size; this copy is kept in
+            // memory while the page is on screen, so compress it again.
+            if data.count > 1024 {
+                data = Data(Flate.encode([UInt8](data)))
+                extra = "/Filter /FlateDecode"
+            }
         }
         if format != .raw { skipped.insert("DL") }
         var dictText = "<<"

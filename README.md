@@ -157,7 +157,9 @@ in the shield menu.
 - Textured inks (pencil, crayon, watercolour) are saved as high-resolution images rather than vectors.
 - Encrypted PDFs, and the rare file NoteGuard can't parse, are still saved by PDFKit's full rewrite,
   which drops layers (optional content) on iOS.
-- When a page's ink changes, all of that page's ink is drawn again on save, on the main thread.
+- Saving runs on the main thread. Each save redraws only the pages whose ink changed since the
+  last save (others come from a cache), but a page of very heavy handwriting can still cause a
+  brief pause.
 - A file that changes elsewhere while it's open is reloaded; if iCloud reports a conflict between
   versions, they're left for the Files app to resolve.
 - Inside the Files browser itself the zone tint may not be visible, though blocking still applies.

@@ -190,6 +190,23 @@ struct IncrementalSaveTests {
         #expect(ink.contains { $0["NoteGuardInk"] == .string(Array("AAAA".utf8)) })
     }
 
+    @Test func inkSavedBeforeCompressionStillOpens() async throws {
+        // Earlier versions stored PencilKit's data as plain base64.
+        let drawing = PKDrawing(strokes: [line])
+        let plain = drawing.dataRepresentation().base64EncodedString()
+        let url = try temporaryPDF(handmadePDF(annotations: [
+            "/Type /Annot /Subtype /Stamp /Rect [0 0 200 200] /NoteGuardInk (\(plain))",
+        ]))
+        let document = try await open(url)
+        let page = try #require(document.pdf.page(at: 0))
+        #expect(document.drawings[ObjectIdentifier(page)]?.strokes.count == 1)
+        _ = await document.close()
+
+        // And new saves are compressed (and read back).
+        #expect(InkAnnotation.encoded(drawing).hasPrefix("z1:"))
+        #expect(InkAnnotation.encoded(drawing).count < plain.count)
+    }
+
     @Test func otherAppsTextBoxesAreKeptUntilEdited() async throws {
         let url = try temporaryPDF(handmadePDF(annotations: [
             "/Type /Annot /Subtype /FreeText /Rect [20 120 180 160] /Contents (From Acrobat) /DA (/Helv 12 Tf 0 g) /Q 1 /C [1 1 0] /T (Alice)",

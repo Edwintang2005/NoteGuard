@@ -1,5 +1,6 @@
 import UIKit
 import PencilKit
+import PDFKit
 
 /// The view PDFKit puts over a page; it holds that page's PencilKit canvas at screen resolution.
 ///
@@ -15,6 +16,8 @@ final class PageCanvasHost: UIView {
     let canvas: PKCanvasView
     /// NoteGuard's resizable lasso, over the canvas; in page (drawing) coordinates like this view.
     let lasso = InkLassoView()
+    /// The page this canvas draws on.
+    weak var page: PDFPage?
     private(set) var magnification: CGFloat = 1
 
     /// Upper limits, so a deep zoom can't ask PencilKit for an enormous canvas: at most 8× and at

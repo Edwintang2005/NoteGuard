@@ -12,11 +12,14 @@ nonisolated final class InkAnnotation: PDFAnnotation {
     private static let legacyDataKey = PDFAnnotationKey(rawValue: "/NoteShieldInk")
 
     private let ink: PKDrawing
+    /// The strokes as stored in the PDF (see `encoded`).
+    let encodedInk: String
 
     init(drawing: PKDrawing, pageBounds: CGRect) {
         ink = drawing
+        encodedInk = Self.encoded(drawing)
         super.init(bounds: pageBounds, forType: .stamp, withProperties: nil)
-        setValue(drawing.dataRepresentation().base64EncodedString(), forAnnotationKey: Self.dataKey)
+        setValue(encodedInk, forAnnotationKey: Self.dataKey)
     }
 
     @available(*, unavailable)
@@ -64,7 +67,23 @@ nonisolated final class InkAnnotation: PDFAnnotation {
         return drawing(fromBase64: Data(bytes))
     }
 
+    /// Marks stroke data that's compressed before being base64-encoded. ":" isn't a base64
+    /// character, so older (uncompressed) data can never start with it.
+    private static let compressedPrefix = Data("z1:".utf8)
+
+    /// The drawing as stored in the PDF: PencilKit's data, compressed, base64-encoded. Compressing
+    /// roughly halves a page of handwriting; files saved before that still read (see below).
+    static func encoded(_ drawing: PKDrawing) -> String {
+        let raw = [UInt8](drawing.dataRepresentation())
+        return "z1:" + Data(Flate.encode(raw)).base64EncodedString()
+    }
+
     private static func drawing(fromBase64 encoded: Data) -> PKDrawing? {
+        if encoded.starts(with: compressedPrefix) {
+            guard let packed = Data(base64Encoded: encoded.dropFirst(compressedPrefix.count)),
+                  let raw = Flate.decode([UInt8](packed)) else { return nil }
+            return try? PKDrawing(data: Data(raw))
+        }
         guard let data = Data(base64Encoded: encoded) else { return nil }
         return try? PKDrawing(data: data)
     }

@@ -506,7 +506,8 @@ extension ObjectEditor: UIEditMenuInteractionDelegate {
 
 /// Draws the dashed outline and corner handles of the selected object. Never takes touches.
 final class SelectionOverlay: UIView {
-    var selectionRect: CGRect? { didSet { setNeedsDisplay() } }
+    // Set on every scroll frame; only redraw when it actually moved (nil to nil is most of them).
+    var selectionRect: CGRect? { didSet { if selectionRect != oldValue { setNeedsDisplay() } } }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
