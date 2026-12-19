@@ -108,6 +108,69 @@ struct IncrementalSaveTests {
         _ = await reopened.close()
     }
 
+    /// Streams copied into a save are remembered by address. The ink's appearance is rendered into
+    /// a throwaway PDF just for the save; once that was freed, a new page's embedded font could
+    /// reuse a stream address and be saved as part of the ink, so labels on Cornell and planner
+    /// pages came back in a substitute font.
+    @Test(arguments: [PageTemplate.cornell, .planner])
+    func newPagesWrittenOnKeepTheirFonts(template: PageTemplate) async throws {
+        let url = try makeNotebook(.blank)
+        let document = try await open(url)
+        for _ in 0..<3 {
+            let page = try #require(template.makePage(size: PageTemplate.a4))
+            document.insert(page, at: document.pdf.pageCount)
+            document.setDrawing(PKDrawing(strokes: [line]), for: page)
+        }
+        await save(document)
+        _ = await document.close()
+
+        let reference = try #require(template.makePage(size: PageTemplate.a4).flatMap(PageFingerprint.init))
+        let reopened = try await open(url)
+        for index in 1..<reopened.pdf.pageCount {
+            let page = try #require(reopened.pdf.page(at: index))
+            let fingerprint = try #require(PageFingerprint(page))
+            #expect(fingerprint.difference(from: reference) == 0, "page \(index + 1) should look exactly like the template")
+        }
+        _ = await reopened.close()
+    }
+
+    /// Each page's ink appearance is its own, in the first save and in later autosaves (which add
+    /// the encoded appearance kept from the first under new object numbers).
+    @Test func eachPageKeepsItsOwnInkAcrossSaves() async throws {
+        let url = try makeNotebook(.blank)
+        let document = try await open(url)
+        let second = try #require(PageTemplate.blank.makePage(size: PageTemplate.a4))
+        document.insert(second, at: 1)
+        let first = try #require(document.pdf.page(at: 0))
+        // Thick ink near the top of page 1 and near the bottom of page 2 (page space is y-down).
+        let top = makeStroke([CGPoint(x: 60, y: 80), CGPoint(x: 520, y: 90)], width: 14)
+        let bottom = makeStroke([CGPoint(x: 60, y: 760), CGPoint(x: 520, y: 770)], width: 14)
+        document.setDrawing(PKDrawing(strokes: [top]), for: first)
+        document.setDrawing(PKDrawing(strokes: [bottom]), for: second)
+        await save(document)
+        await save(document) // reuses the encoded ink
+        _ = await document.close()
+
+        // What another app draws: the file's appearance streams, in the top and bottom halves.
+        let raw = try #require(PDFDocument(url: url))
+        func ink(onPage index: Int) throws -> (top: Int, bottom: Int) {
+            let page = try #require(raw.page(at: index))
+            let box = page.bounds(for: .cropBox)
+            let half = CGSize(width: box.width, height: box.height / 2)
+            func dark(_ offset: CGFloat) -> Int {
+                darkPixelCount(size: half) { context in
+                    context.translateBy(x: -box.minX, y: box.height + box.minY - offset)
+                    context.scaleBy(x: 1, y: -1)
+                    page.draw(with: .cropBox, to: context)
+                }
+            }
+            return (dark(0), dark(half.height))
+        }
+        let page1 = try ink(onPage: 0), page2 = try ink(onPage: 1)
+        #expect(page1.top > 500 && page1.bottom == 0, "page 1: \(page1)")
+        #expect(page2.top == 0 && page2.bottom > 500, "page 2: \(page2)")
+    }
+
     @Test func bookmarksRemovedAndAddedAreSaved() async throws {
         let url = try makeNotebook()
         let document = try await open(url)

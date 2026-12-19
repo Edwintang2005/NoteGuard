@@ -8,8 +8,9 @@ import PencilKit
 /// (CI machines vary); the printed numbers are what to compare between changes.
 @Suite("Performance", .serialized)
 struct PerformanceTests {
-    /// A page of handwriting: `lines` rows of wavy strokes, like words.
-    private func handwriting(lines: Int = 25, wordsPerLine: Int = 6) -> PKDrawing {
+    /// A page of handwriting: `lines` rows of wavy strokes, like words. Pages with different
+    /// `variant`s have different strokes, as real pages do, so nothing can be shared between them.
+    private func handwriting(lines: Int = 25, wordsPerLine: Int = 6, variant: Int = 0) -> PKDrawing {
         var strokes: [PKStroke] = []
         for line in 0..<lines {
             for word in 0..<wordsPerLine {
@@ -18,8 +19,8 @@ struct PerformanceTests {
                 // Kept as separate typed steps: the one-line form times out the type checker on CI.
                 let points: [CGPoint] = (0..<40).map { (i: Int) -> CGPoint in
                     let t = Double(i)
-                    let wave: Double = sin(t * 0.9) * 6
-                    let jitter = Double(i % 7)
+                    let wave: Double = sin(t * 0.9 + Double(variant)) * 6
+                    let jitter = Double((i + variant) % 7)
                     return CGPoint(x: x0 + t * 1.6, y: y0 + wave + jitter)
                 }
                 strokes.append(makeStroke(points, width: 2.5))
@@ -35,9 +36,8 @@ struct PerformanceTests {
         for i in 1..<pages {
             if let page = PageTemplate.lined.makePage(size: PageTemplate.a4) { document.insert(page, at: i) }
         }
-        let ink = handwriting()
         for i in 0..<pages {
-            if let page = document.pdf.page(at: i) { document.setDrawing(ink, for: page) }
+            if let page = document.pdf.page(at: i) { document.setDrawing(handwriting(variant: i), for: page) }
         }
         return (document, url)
     }
@@ -61,7 +61,10 @@ struct PerformanceTests {
         #expect(firstSave < .seconds(20))
         #expect(laterSave < .seconds(20))
         #expect(laterSave * 2 < firstSave, "an autosave only redraws the page that changed")
-        #expect(size / 20 < 120 * 1024, "a page of handwriting stays well under 120 KB")
+        // About 240 KB a page (vector outlines of 150 pen strokes, plus the strokes themselves).
+        // The old 120 KB limit was only met because saves wrongly shared one page's ink streams
+        // across pages whose ink was identical; see `newPagesWrittenOnKeepTheirFonts`.
+        #expect(size / 20 < 300 * 1024, "a page of handwriting stays under 300 KB")
         _ = await document.close()
     }
 

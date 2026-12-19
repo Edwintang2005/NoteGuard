@@ -242,3 +242,98 @@ final class TemplateLibrary {
         try FileManager.default.removeItem(at: template.url)
     }
 }
+
+// MARK: Continuing a notebook
+
+extension PageSource {
+    /// The page to add after `page` when the notebook is pulled past its end: another page of the
+    /// paper `page` was made from (a built-in template at its size, or a saved template), or, for
+    /// any other page (an imported PDF's slides or handouts), a blank page of the same size.
+    static func continuation(of page: PDFPage, customTemplates: [CustomTemplate]) -> PDFPage? {
+        let box = page.bounds(for: .cropBox)
+        if let source = matching(page, customTemplates: customTemplates),
+           let next = source.makePage(size: box.size) {
+            return next
+        }
+        // Blank, turned the way the page is shown.
+        var size = box.size
+        if page.rotation % 180 != 0 { size = CGSize(width: size.height, height: size.width) }
+        return PageTemplate.blank.makePage(size: size)
+    }
+
+    /// The template `page` was made from, judged by its own content (handwriting, text boxes and
+    /// images are annotations and don't count). Pages aren't tagged with their template, so this
+    /// compares renderings: it works for notebooks made before this existed and other apps' edits.
+    static func matching(_ page: PDFPage, customTemplates: [CustomTemplate]) -> PageSource? {
+        guard let target = PageFingerprint(page) else { return nil }
+        let size = page.bounds(for: .cropBox).size
+        var best: (source: PageSource, difference: Double)?
+        func consider(_ source: PageSource, _ candidate: PDFPage?) {
+            guard let candidate, candidate.rotation == page.rotation,
+                  let fingerprint = PageFingerprint(candidate),
+                  let difference = target.difference(from: fingerprint),
+                  difference <= PageFingerprint.tolerance,
+                  difference < (best?.difference ?? .infinity) else { return }
+            best = (source, difference)
+        }
+        // Built-ins first, so they win a tie (e.g. a saved template of an empty page vs. Blank).
+        for template in PageTemplate.allCases { consider(.builtIn(template), template.makePage(size: size)) }
+        for template in customTemplates {
+            guard let candidate = template.makePage(),
+                  candidate.bounds(for: .cropBox).size.isClose(to: size) else { continue }
+            consider(.custom(template), candidate)
+        }
+        return best?.source
+    }
+}
+
+/// A small greyscale rendering of a page's own content, without its annotations, for telling
+/// whether two pages are the same paper.
+struct PageFingerprint {
+    static let width = 400
+    /// Two pages match when at most this fraction of pixels differ visibly. Renderings of the same
+    /// content are identical; the faintest templates (dotted) differ from blank by about 0.5%.
+    static let tolerance = 0.001
+
+    let size: CGSize
+    let height: Int
+    let pixels: [UInt8]
+
+    init?(_ page: PDFPage) {
+        let box = page.bounds(for: .cropBox)
+        guard let ref = page.pageRef, box.width >= 1, box.height >= 1 else { return nil }
+        let width = Self.width
+        let scale = CGFloat(width) / box.width
+        let height = max(1, Int((box.height * scale).rounded()))
+        var pixels = [UInt8](repeating: 255, count: width * height)
+        let drawn = pixels.withUnsafeMutableBytes { buffer -> Bool in
+            guard let context = CGContext(data: buffer.baseAddress, width: width, height: height,
+                                          bitsPerComponent: 8, bytesPerRow: width,
+                                          space: CGColorSpaceCreateDeviceGray(),
+                                          bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return false }
+            context.scaleBy(x: scale, y: scale)
+            context.translateBy(x: -box.minX, y: -box.minY)
+            context.clip(to: box)
+            context.drawPDFPage(ref) // content only: annotations aren't drawn
+            return true
+        }
+        guard drawn else { return nil }
+        self.size = box.size
+        self.height = height
+        self.pixels = pixels
+    }
+
+    /// The fraction of pixels that differ visibly, or nil if the pages aren't the same size.
+    func difference(from other: PageFingerprint) -> Double? {
+        guard height == other.height, size.isClose(to: other.size) else { return nil }
+        var differing = 0
+        for i in pixels.indices where abs(Int(pixels[i]) - Int(other.pixels[i])) > 8 { differing += 1 }
+        return Double(differing) / Double(pixels.count)
+    }
+}
+
+private extension CGSize {
+    func isClose(to other: CGSize) -> Bool {
+        abs(width - other.width) < 1 && abs(height - other.height) < 1
+    }
+}

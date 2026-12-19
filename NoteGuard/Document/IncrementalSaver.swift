@@ -391,7 +391,7 @@ nonisolated struct IncrementalSaver {
             let ink = try renderedInk(drawing, on: page)
             var dict = baseAnnotation(subtype: "Stamp", rect: ink.bounds, pageRef: pageRef)
             dict["NoteGuardInk"] = .string(Array(ink.encoded.utf8))
-            dict["AP"] = .dictionary(PDFDictionary([("N", try formXObject(fromPDF: ink.appearance, bounds: ink.bounds))]))
+            dict["AP"] = .dictionary(PDFDictionary([("N", try inkForm(ink, on: page))]))
             annots.append(writer.add(.dictionary(dict)))
             changed = true
         }
@@ -459,9 +459,22 @@ nonisolated struct IncrementalSaver {
         }
         let ink = InkAnnotation(drawing: drawing, pageBounds: bounds)
         let entry = InkSaveCache.Entry(revision: revision, strokeCount: drawing.strokes.count, bounds: ink.bounds,
-                                       encoded: ink.encodedInk, appearance: try Self.render(ink))
+                                       encoded: ink.encodedInk, appearance: try Self.render(ink), form: nil)
         inkCache?[key] = entry
         return entry
+    }
+
+    /// A page's ink appearance as a form XObject. The objects are encoded once per change of ink
+    /// and kept, so a later autosave adds them again (under new numbers) instead of re-encoding.
+    private mutating func inkForm(_ ink: InkSaveCache.Entry, on page: PDFPage) throws -> PDFValue {
+        if let form = ink.form { return writer.add(form) }
+        guard let appearance = ink.appearance else { throw SaveError.unsupported("ink appearance") }
+        let mark = writer.mark
+        let root = try formXObject(fromPDF: appearance, bounds: ink.bounds)
+        if let form = writer.bundle(since: mark, root: root) {
+            inkCache?.setForm(form, for: ObjectIdentifier(page), revision: ink.revision)
+        }
+        return root
     }
 
     /// `annotation` drawn into a one-page PDF the size of its rectangle.
@@ -489,7 +502,7 @@ nonisolated struct IncrementalSaver {
             ("BBox", rectangle(bounds)),
         ])
         if let resources = page.inheritedDictionary("Resources") {
-            form["Resources"] = writer.importDictionary(resources)
+            form["Resources"] = writer.importDictionary(resources, from: document)
         }
         form["Filter"] = .name("FlateDecode")
         let content = withExtendedLifetime(document) { page.contentBytes() }
@@ -518,7 +531,7 @@ nonisolated struct IncrementalSaver {
         if crop != cgPage.getBoxRect(.mediaBox) { dict["CropBox"] = rectangle(crop) }
         if cgPage.rotationAngle != 0 { dict["Rotate"] = .number(Int(cgPage.rotationAngle)) }
         if let resources = cgPage.inheritedDictionary("Resources") {
-            dict["Resources"] = writer.importDictionary(resources)
+            dict["Resources"] = writer.importDictionary(resources, from: cgPage.document ?? cgPage)
         }
         let content = cgPage.contentBytes()
         dict["Contents"] = writer.add(.stream(PDFDictionary([("Filter", .name("FlateDecode"))]), Flate.encode(content)))
@@ -602,7 +615,9 @@ nonisolated final class InkSaveCache: @unchecked Sendable {
         let strokeCount: Int
         let bounds: CGRect
         let encoded: String
-        let appearance: Data
+        /// The ink drawn into a one-page PDF; dropped once `form` holds it encoded for saving.
+        var appearance: Data?
+        var form: ObjectBundle?
     }
 
     private var entries: [ObjectIdentifier: Entry] = [:]
@@ -614,6 +629,22 @@ nonisolated final class InkSaveCache: @unchecked Sendable {
     }
 
     func removeAll() { lock.withLock { entries.removeAll() } }
+
+    /// Keeps the encoded appearance of a page's ink, if the ink is still at `revision`.
+    func setForm(_ form: ObjectBundle, for key: ObjectIdentifier, revision: Int) {
+        lock.withLock {
+            guard entries[key]?.revision == revision else { return }
+            entries[key]?.form = form
+            entries[key]?.appearance = nil
+        }
+    }
+}
+
+/// Objects written into one save that a later save can add again under new numbers: they refer
+/// only to each other.
+nonisolated struct ObjectBundle {
+    fileprivate let objects: [(number: Int, value: PDFValue)]
+    fileprivate let root: Int
 }
 
 // MARK: - Writing the update
@@ -625,6 +656,11 @@ nonisolated struct UpdateWriter {
     private var nextNumber: Int
     private var objects: [(number: Int, generation: Int, value: PDFValue)] = []
     private var importedStreams: [OpaquePointer: PDFValue] = [:]
+    /// The documents imported from, held until the update is written. `importedStreams` is keyed
+    /// by address: if a document were freed (an ink appearance rendered just for this save), a
+    /// stream of the next one could reuse an address and be written as the earlier stream (a
+    /// template's embedded font replaced by part of the ink, say).
+    private var importSources: [AnyObject] = []
 
     init(file: PDFFile) {
         self.file = file
@@ -641,6 +677,30 @@ nonisolated struct UpdateWriter {
         objects.append((number, generation, value))
     }
 
+    /// Where the next added object will go, for `bundle(since:root:)`.
+    var mark: Int { objects.count }
+
+    /// The objects added since `mark`, with `root` the one that refers to the rest, or nil if any
+    /// of them refers to an object outside the set (it couldn't be renumbered on its own).
+    func bundle(since mark: Int, root: PDFValue) -> ObjectBundle? {
+        guard case let .reference(rootNumber, 0) = root, mark <= objects.count else { return nil }
+        let added = objects[mark...]
+        let numbers = Set(added.map(\.number))
+        guard numbers.contains(rootNumber), added.allSatisfy({ $0.generation == 0 }),
+              added.allSatisfy({ $0.value.references.isSubset(of: numbers) }) else { return nil }
+        return ObjectBundle(objects: added.map { ($0.number, $0.value) }, root: rootNumber)
+    }
+
+    /// Adds a bundle's objects under new numbers; returns a reference to its root.
+    mutating func add(_ bundle: ObjectBundle) -> PDFValue {
+        var numbers: [Int: Int] = [:]
+        for object in bundle.objects { numbers[object.number] = allocate() }
+        for object in bundle.objects {
+            objects.append((numbers[object.number]!, 0, object.value.renumbered(numbers)))
+        }
+        return .reference(numbers[bundle.root]!, 0)
+    }
+
     /// Adds a new indirect object and returns a reference to it.
     mutating func add(_ value: PDFValue) -> PDFValue {
         let number = allocate()
@@ -651,8 +711,14 @@ nonisolated struct UpdateWriter {
     // MARK: Importing from CGPDF
 
     /// Copies a dictionary from another PDF (CoreGraphics' view of it). Streams become new objects,
-    /// shared ones only once.
-    mutating func importDictionary(_ dict: CGPDFDictionaryRef, depth: Int = 0) -> PDFValue {
+    /// shared ones only once. `owner` (the document, or something that keeps it alive) is held
+    /// until the update is written.
+    mutating func importDictionary(_ dict: CGPDFDictionaryRef, from owner: AnyObject) -> PDFValue {
+        if !importSources.contains(where: { $0 === owner }) { importSources.append(owner) }
+        return importDictionary(dict, depth: 0)
+    }
+
+    private mutating func importDictionary(_ dict: CGPDFDictionaryRef, depth: Int) -> PDFValue {
         var entries: [(String, CGPDFObjectRef)] = []
         CGPDFDictionaryApplyBlock(dict, { key, object, _ in
             entries.append((PDFName.decode(cString: key), object))
@@ -809,5 +875,40 @@ private extension CGRect {
     /// Equal to within a point on every edge (PDFKit may round a rectangle it read).
     nonisolated func isClose(to other: CGRect) -> Bool {
         abs(minX - other.minX) <= 1 && abs(minY - other.minY) <= 1 && abs(maxX - other.maxX) <= 1 && abs(maxY - other.maxY) <= 1
+    }
+}
+
+private extension PDFValue {
+    /// The object numbers this value refers to.
+    nonisolated var references: Set<Int> {
+        switch self {
+        case let .reference(number, _): [number]
+        case let .array(items): items.reduce(into: []) { $0.formUnion($1.references) }
+        case let .dictionary(dict), let .stream(dict, _):
+            dict.entries.reduce(into: []) { $0.formUnion($1.value.references) }
+        default: []
+        }
+    }
+
+    /// The same value with references to the objects in `numbers` pointed at their new numbers.
+    nonisolated func renumbered(_ numbers: [Int: Int]) -> PDFValue {
+        switch self {
+        case let .reference(number, generation):
+            numbers[number].map { .reference($0, 0) } ?? .reference(number, generation)
+        case let .array(items):
+            .array(items.map { $0.renumbered(numbers) })
+        case let .dictionary(dict):
+            .dictionary(dict.renumbered(numbers))
+        case let .stream(dict, bytes):
+            .stream(dict.renumbered(numbers), bytes)
+        default:
+            self
+        }
+    }
+}
+
+private extension PDFDictionary {
+    nonisolated func renumbered(_ numbers: [Int: Int]) -> PDFDictionary {
+        PDFDictionary(entries.map { ($0.key, $0.value.renumbered(numbers)) })
     }
 }

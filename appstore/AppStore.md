@@ -7,7 +7,7 @@ Field lengths are checked against Apple's limits.
 
 Done in the code (this repository):
 
-- [x] Version 1.0.1 (`MARKETING_VERSION` in `project.yml`, used by `Info.plist`). Xcode
+- [x] Version 1.1 (`MARKETING_VERSION` in `project.yml`, used by `Info.plist`). Xcode
       Cloud stamps its own build numbers.
 - [x] App icon: 1024 × 1024, no transparency.
 - [x] Privacy manifest (`PrivacyInfo.xcprivacy`): no tracking, no data collected, UserDefaults
@@ -96,8 +96,9 @@ pdf,annotate,handwriting,notes,stylus,markup,lecture,slides,cracked screen,laser
 
 > The shield button in the file browser now opens the Touch Shield settings: turn the shield on or off, show or hide masked areas, and edit them.
 
-**What's New** (next version, draft):
+**What's New** (version 1.1):
 
+> • Scroll past the end of the last page to add a new page on the same paper (lined, grid, your own template…). At the end of an imported PDF you get a blank page.
 > • Find: search a notebook's text with the magnifying glass or ⌘F.
 > • Tap the page number to jump to any page.
 > • Notebooks reopen where you left off.

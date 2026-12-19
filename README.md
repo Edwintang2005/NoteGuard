@@ -35,6 +35,8 @@ cracked screen and a passive (non-Bluetooth) stylus.
 - **Pages.** A sidebar of thumbnails on the left that include your handwriting: tap to jump, drag to reorder,
   long-press to duplicate, bookmark, save as template or delete. Templates: Blank, Lined, Grid,
   Dotted, Cornell Notes, Music Staves, Weekly Planner, plus any page you save as your own template.
+  Scroll on past the end of the last page and let go to add another page of the same paper (its
+  template is recognised from the page itself); after an imported PDF's last page you get a blank page.
 - **Lecture slides and other layered PDFs.** Apple's PDF renderer (used by Preview and PDFKit) ignores
   PDF layers and can flood a page with colour when link text is drawn as a clipping mask, as LaTeX
   Beamer slides do. NoteGuard rewrites such pages for display only: hidden and print-only layers stay
@@ -151,7 +153,7 @@ Signing (team `3L8Q3U3WY3`, bundle `com.NoteGuard.app`) lives in `project.yml`.
    The public site (home, support, privacy policy) is in `docs/` and served by GitHub Pages at
    https://edwintang2005.github.io/NoteGuard/.
 
-The version users see is `MARKETING_VERSION` in `project.yml` (1.0.1); raise it for each App Store
+The version users see is `MARKETING_VERSION` in `project.yml` (1.1); raise it for each App Store
 release. For a manual upload instead: Product → Archive (destination "Any iOS Device"), then
 Organizer → Distribute App → TestFlight & App Store. Bump `CURRENT_PROJECT_VERSION` first.
 

@@ -70,6 +70,9 @@ final class NotebookViewController: UIViewController {
     private let log = Logger(subsystem: "NoteGuard", category: "Notebook")
     private let palmRest = PalmRestView()
     private var palmRestHeight: NSLayoutConstraint?
+    /// Keeps the "pull to add a page" hint above the palm rest while that's showing.
+    private var pullHintAbovePalmRest: NSLayoutConstraint?
+    private let pullToAddPage = PullToAddPage()
     private var palmRestFraction = PalmRestView.savedFraction
     /// The notebook has been put back where it was last read (done once, after the first layout).
     private var hasRestoredPosition = false
@@ -162,12 +165,25 @@ final class NotebookViewController: UIViewController {
         let palmRestHeight = palmRest.heightAnchor.constraint(equalToConstant: 200)
         self.palmRestHeight = palmRestHeight
 
+        // Shown at the bottom while the last page is pulled up past the end; above the pages,
+        // below the palm rest and toolbar.
+        let pullHint = pullToAddPage.hint
+        pullHint.translatesAutoresizingMaskIntoConstraints = false
+        view.insertSubview(pullHint, belowSubview: palmRest)
+        pullToAddPage.onAdd = { [weak self] in self?.addPageAtEnd() }
+        let pullHintBottom = pullHint.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -20)
+        pullHintBottom.priority = .defaultHigh
+        pullHintAbovePalmRest = pullHint.bottomAnchor.constraint(lessThanOrEqualTo: palmRest.topAnchor, constant: -12)
+
         let guide = view.safeAreaLayoutGuide
         NSLayoutConstraint.activate([
             palmRest.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             palmRest.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             palmRest.bottomAnchor.constraint(equalTo: view.bottomAnchor),
             palmRestHeight,
+            pullHint.centerXAnchor.constraint(equalTo: pdfView.centerXAnchor),
+            pullHint.bottomAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -20),
+            pullHintBottom,
             toolbar.view.topAnchor.constraint(equalTo: guide.topAnchor, constant: 6),
             // Full width: SwiftUI centres the bar itself. Sizing the host to the bar's intrinsic
             // width let it lag behind changes (counter digits, renames) and squeeze the title.
@@ -264,6 +280,7 @@ final class NotebookViewController: UIViewController {
         objectEditor.follow(scrollView: documentScrollView)
         // Dragging a text box or image moves it; dragging anywhere else scrolls.
         if let scrollPan = documentScrollView?.panGestureRecognizer { objectEditor.takePriority(over: scrollPan) }
+        pullToAddPage.attach(to: documentScrollView)
         applyMode(chrome.mode)
         updatePageState()
     }
@@ -409,6 +426,7 @@ final class NotebookViewController: UIViewController {
     /// Shown while the pen is out and Palm Rest is on.
     private func updatePalmRest(on: Bool? = nil, mode: InteractionMode? = nil) {
         let show = (on ?? chrome.isPalmRestOn) && (mode ?? chrome.mode) == .draw
+        pullHintAbovePalmRest?.isActive = show
         guard palmRest.isHidden == show else { return }
         if show {
             palmRest.alpha = 0
@@ -864,6 +882,16 @@ final class NotebookViewController: UIViewController {
         let size = pdfView.currentPage?.bounds(for: .cropBox).size ?? PageTemplate.a4
         guard let page = source.makePage(size: size) else { return }
         document.insert(page, at: currentPageIndex + 1)
+        pdfView.go(to: page)
+    }
+
+    /// After the notebook is pulled past its end: another page of the last page's paper (its
+    /// template, built-in or saved), or a blank page after an imported document's last page.
+    private func addPageAtEnd() {
+        guard !isClosing, let last = document.pdf.page(at: document.pdf.pageCount - 1),
+              let page = PageSource.continuation(of: last, customTemplates: TemplateLibrary.shared.all())
+        else { return }
+        document.insert(page, at: document.pdf.pageCount)
         pdfView.go(to: page)
     }
 
