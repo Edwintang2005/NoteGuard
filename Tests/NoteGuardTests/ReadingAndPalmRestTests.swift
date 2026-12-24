@@ -1,5 +1,6 @@
 import Testing
 import UIKit
+import PencilKit
 import PDFKit
 @testable import NoteGuard
 
@@ -119,6 +120,68 @@ struct ReadingAndPalmRestTests {
         controller.chrome.isPalmRestOn = false
         try await Task.sleep(for: .milliseconds(400)) // fade-out
         #expect(!(view.hitTest(nearBottom, with: nil) is PalmRestView))
+        controller.chrome.mode = .scroll
+        window.isHidden = true
+        _ = await document.close()
+    }
+
+    // MARK: Scroll bar
+
+    private func scrollView(in view: UIView) -> UIScrollView? {
+        for sub in view.subviews {
+            if let scroll = sub as? UIScrollView, !(scroll is PKCanvasView),
+               String(describing: type(of: scroll)).hasPrefix("PDF") { return scroll }
+            if let found = scrollView(in: sub) { return found }
+        }
+        return nil
+    }
+
+    /// What a touch at `point` lands on, from the innermost view out.
+    private func viewsHit(at point: CGPoint, in view: UIView) -> [UIView] {
+        Array(sequence(first: view.hitTest(point, with: nil), next: { $0?.superview }).compactMap { $0 })
+    }
+
+    @Test func theScrollBarCanBeGrabbedWhileDrawing() async throws {
+        let wasOn = PalmRestView.isOn
+        defer { PalmRestView.isOn = wasOn }
+        let (controller, document, window) = try await notebook(pages: 6)
+        let view = controller.view!
+        try await Task.sleep(for: .milliseconds(300)) // appear, and lay out the pages
+        let scroll = try #require(scrollView(in: view))
+
+        controller.chrome.isPalmRestOn = false
+        controller.chrome.mode = .draw
+        view.layoutIfNeeded()
+        #expect(scroll.panGestureRecognizer.minimumNumberOfTouches == 2, "one finger draws")
+
+        // The system's bar, wherever it is on the first page.
+        scroll.flashScrollIndicators()
+        let bar = try #require(scroll.subviews.last { $0.frame.width <= 16 && $0.frame.height > 20 })
+        let onBar = scroll.convert(CGPoint(x: bar.frame.midX - 8, y: bar.frame.midY), to: view)
+        bar.alpha = 1
+        #expect(!viewsHit(at: onBar, in: view).contains { $0 is PageCanvasHost }, "the bar is showing: leave it the touch")
+        let beside = CGPoint(x: onBar.x - 60, y: onBar.y)
+        #expect(viewsHit(at: beside, in: view).contains { $0 is PageCanvasHost }, "writing next to it still works")
+
+        // Once the bar has faded, the edge of the page is for writing again.
+        bar.alpha = 0
+        #expect(viewsHit(at: onBar, in: view).contains { $0 is PageCanvasHost })
+
+        controller.chrome.mode = .scroll
+        #expect(scroll.panGestureRecognizer.minimumNumberOfTouches == 1)
+
+        // Nor does the palm rest cover it, with the bar down at the end of the notebook.
+        controller.chrome.mode = .draw
+        controller.chrome.isPalmRestOn = true
+        scroll.contentOffset.y = scroll.contentSize.height + scroll.adjustedContentInset.bottom - scroll.bounds.height
+        view.layoutIfNeeded()
+        scroll.layoutIfNeeded()
+        let onLowBar = scroll.convert(CGPoint(x: bar.frame.midX - 8, y: bar.frame.midY), to: view)
+        bar.alpha = 0
+        #expect(viewsHit(at: onLowBar, in: view).contains { $0 is PalmRestView }, "no bar: a resting hand is ignored")
+        bar.alpha = 1
+        #expect(!viewsHit(at: onLowBar, in: view).contains { $0 is PalmRestView })
+        controller.chrome.isPalmRestOn = false
         controller.chrome.mode = .scroll
         window.isHidden = true
         _ = await document.close()

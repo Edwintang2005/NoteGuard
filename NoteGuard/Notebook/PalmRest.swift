@@ -35,6 +35,8 @@ final class PalmRestView: UIView, UIGestureRecognizerDelegate {
     var onResize: ((CGFloat) -> Void)?
     /// The height the band is being sized against (the notebook's).
     var containerHeight: () -> CGFloat = { 0 }
+    /// Touches to leave for what's underneath (the scroll bar), given a point in a view.
+    var ignoresTouch: ((CGPoint, UIView) -> Bool)?
 
     private let handle = UIView()
     private let grip = UIView()
@@ -101,6 +103,11 @@ final class PalmRestView: UIView, UIGestureRecognizerDelegate {
         super.layoutSubviews()
         border.frame = CGRect(x: 0, y: 0, width: bounds.width, height: 1)
         border.backgroundColor = UIColor.tintColor.withAlphaComponent(0.35).cgColor
+    }
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        if ignoresTouch?(point, self) == true { return nil }
+        return super.hitTest(point, with: event)
     }
 
     // MARK: Resizing

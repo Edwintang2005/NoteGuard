@@ -31,6 +31,8 @@ final class LaserPointer: NSObject, UIGestureRecognizerDelegate {
     }
     private let press = UILongPressGestureRecognizer()
     private weak var target: UIView?
+    /// Touches that aren't for pointing (the scroll bar), given a point in a view.
+    var ignoresTouch: ((CGPoint, UIView) -> Bool)?
     /// PDFView's own taps and long presses, switched off while pointing (see `isActive`).
     private var silenced: [UIGestureRecognizer] = []
 
@@ -50,14 +52,16 @@ final class LaserPointer: NSObject, UIGestureRecognizerDelegate {
 
     /// While presenting, holding the pointer still mustn't start selecting text and passing over
     /// a link mustn't follow it, so PDFView's tap and long-press recognisers are switched off.
-    /// Pans and pinches stay on: two fingers still scroll and zoom.
+    /// Pans and pinches stay on: two fingers still scroll and zoom. So do the scroll view's own
+    /// long presses, which hold its scroll bar.
     private func silencePageGestures() {
         guard let target else { return }
         var views = [target]
         while let view = views.popLast() {
             views += view.subviews
             for gesture in view.gestureRecognizers ?? [] where gesture !== press && gesture.isEnabled
-                && (gesture is UITapGestureRecognizer || gesture is UILongPressGestureRecognizer) {
+                && (gesture is UITapGestureRecognizer
+                    || (gesture is UILongPressGestureRecognizer && !(view is UIScrollView))) {
                 gesture.isEnabled = false
                 silenced.append(gesture)
             }
@@ -101,6 +105,11 @@ final class LaserPointer: NSObject, UIGestureRecognizerDelegate {
         default:
             overlay.end()
         }
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        guard let target else { return true }
+        return ignoresTouch?(touch.location(in: target), target) != true
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,

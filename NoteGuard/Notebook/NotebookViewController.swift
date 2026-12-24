@@ -73,6 +73,7 @@ final class NotebookViewController: UIViewController {
     /// Keeps the "pull to add a page" hint above the palm rest while that's showing.
     private var pullHintAbovePalmRest: NSLayoutConstraint?
     private let pullToAddPage = PullToAddPage()
+    private let scrollBarGrab = ScrollBarGrab()
     private var palmRestFraction = PalmRestView.savedFraction
     /// The notebook has been put back where it was last read (done once, after the first layout).
     private var hasRestoredPosition = false
@@ -146,6 +147,7 @@ final class NotebookViewController: UIViewController {
         toolbarHost = toolbar
         laser = LaserPointer(target: pdfView, container: view, above: content)
         laser?.style = chrome.laserStyle
+        laser?.ignoresTouch = { [weak self] point, view in self?.scrollBarGrab.contains(point, in: view) ?? false }
         chrome.$laserStyle
             .sink { [weak self] style in
                 LaserStyle.saved = style
@@ -161,6 +163,7 @@ final class NotebookViewController: UIViewController {
             self?.palmRestFraction = fraction
             self?.view.setNeedsLayout()
         }
+        palmRest.ignoresTouch = { [weak self] point, view in self?.scrollBarGrab.contains(point, in: view) ?? false }
         view.addSubview(palmRest)
         let palmRestHeight = palmRest.heightAnchor.constraint(equalToConstant: 200)
         self.palmRestHeight = palmRestHeight
@@ -281,6 +284,7 @@ final class NotebookViewController: UIViewController {
         // Dragging a text box or image moves it; dragging anywhere else scrolls.
         if let scrollPan = documentScrollView?.panGestureRecognizer { objectEditor.takePriority(over: scrollPan) }
         pullToAddPage.attach(to: documentScrollView)
+        scrollBarGrab.attach(to: documentScrollView)
         applyMode(chrome.mode)
         updatePageState()
     }
@@ -622,7 +626,8 @@ final class NotebookViewController: UIViewController {
         if chrome.mode == .draw, mode != .draw { saveNow() }
         for canvas in canvases.values { canvas.isUserInteractionEnabled = mode == .draw }
         // Drawing and pointing: one finger acts, two scroll. Scroll mode: one finger scrolls.
-        documentScrollView?.panGestureRecognizer.minimumNumberOfTouches = mode == .scroll ? 1 : 2
+        // (One finger on the scroll bar drags it in every mode.)
+        scrollBarGrab.fingersToScroll = mode == .scroll ? 1 : 2
         objectEditor.isActive = mode == .scroll
         // Markup mode hands touches to the ink canvases; outside drawing it's off, so PDFKit's own
         // long-press text selection (and Copy) works on the PDF's text.
@@ -1080,6 +1085,7 @@ extension NotebookViewController: PDFPageOverlayViewProvider {
         shapeAssists[key] = ShapeAssist(canvas: canvas)
         let host = PageCanvasHost(canvas: canvas)
         host.page = page
+        host.ignoresTouch = { [weak self] point, view in self?.scrollBarGrab.contains(point, in: view) ?? false }
         host.lasso.onChooseOtherColor = { [weak self] initial, apply in self?.chooseColor(initial: initial, then: apply) }
         host.lasso.onCommit = { [weak self, weak page] before, after, name in
             guard let self, let page else { return }

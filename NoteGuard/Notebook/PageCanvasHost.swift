@@ -18,6 +18,8 @@ final class PageCanvasHost: UIView {
     let lasso = InkLassoView()
     /// The page this canvas draws on.
     weak var page: PDFPage?
+    /// Touches to leave for what's underneath (the scroll bar), given a point in a view.
+    var ignoresTouch: ((CGPoint, UIView) -> Bool)?
     private(set) var magnification: CGFloat = 1
 
     /// Upper limits, so a deep zoom can't ask PencilKit for an enormous canvas: at most 8× and at
@@ -41,6 +43,11 @@ final class PageCanvasHost: UIView {
     /// Call when the PDF zoom changes; re-renders the ink only if the magnification moved enough.
     func refreshResolution() {
         if abs(currentMagnification() - magnification) / magnification > 0.1 { setNeedsLayout() }
+    }
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        if ignoresTouch?(point, self) == true { return nil }
+        return super.hitTest(point, with: event)
     }
 
     override func didMoveToWindow() {
