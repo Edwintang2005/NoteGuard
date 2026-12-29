@@ -15,6 +15,10 @@ final class PullToAddPage {
 
     private weak var scrollView: UIScrollView?
     private var offsetObservation: NSKeyValueObservation?
+    /// From the pan's start to its end. The pan's own state isn't enough: during a pinch it can
+    /// read as under way without ever reporting a start or an end.
+    private var isPulling = false
+    private var zoomAtStart: CGFloat = 1
     private var isArmed = false
     private let haptics = UIImpactFeedbackGenerator(style: .medium)
 
@@ -38,10 +42,19 @@ final class PullToAddPage {
         return max(0, scrollView.contentOffset.y - end)
     }
 
+    /// Follows the pull while the fingers are down. Once they start to lift, the hint and what it
+    /// promised stay as they were: two fingers rarely move in step, so a slow or slanted pull is
+    /// also a slight pinch, and the end of a pinch snaps the page back before the pan has ended.
     private func update() {
-        guard let scrollView else { return }
-        let pulling = scrollView.isTracking && scrollView.panGestureRecognizer.state != .possible
-        let progress = pulling ? min(Self.overscroll(of: scrollView) / Self.threshold, 1) : 0
+        guard isPulling, let scrollView else { return }
+        let pan = scrollView.panGestureRecognizer
+        guard pan.numberOfTouches >= pan.minimumNumberOfTouches else { return }
+        // Zooming out also leaves the page's end above the bottom of the screen; that's no pull.
+        let isZoom = abs(scrollView.zoomScale / zoomAtStart - 1) > 0.1
+        show(progress: isZoom ? 0 : min(Self.overscroll(of: scrollView) / Self.threshold, 1))
+    }
+
+    private func show(progress: CGFloat) {
         hint.progress = progress
         let armed = progress >= 1
         if armed != isArmed {
@@ -54,18 +67,20 @@ final class PullToAddPage {
     @objc private func panned(_ pan: UIPanGestureRecognizer) {
         switch pan.state {
         case .began:
+            isPulling = true
+            zoomAtStart = scrollView?.zoomScale ?? 1
             haptics.prepare()
-        case .ended:
-            guard let scrollView, Self.overscroll(of: scrollView) >= Self.threshold else { break }
-            isArmed = false
-            hint.isArmed = false
-            hint.progress = 0
+            update()
+        case .changed:
+            update()
+        case .ended, .cancelled, .failed:
+            isPulling = false
             // After the scroll view has started settling back, so jumping to the page wins.
-            DispatchQueue.main.async { [weak self] in self?.onAdd?() }
+            if isArmed, pan.state == .ended { DispatchQueue.main.async { [weak self] in self?.onAdd?() } }
+            show(progress: 0)
         default:
             break
         }
-        update()
     }
 }
 
