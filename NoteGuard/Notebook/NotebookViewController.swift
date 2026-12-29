@@ -635,7 +635,11 @@ final class NotebookViewController: UIViewController {
         updateLassos(for: mode)
         laser?.isActive = mode == .laser
         updatePalmRest(mode: mode)
-        syncPalette(for: mode)
+        guard mode == .draw else { return syncPalette(for: mode) }
+        // Building the palette can hold the app up for a second or more, so let the tap on Pen finish
+        // first. If iOS can't settle in time that the tap wasn't a system swipe, it goes on treating
+        // later touches as possible ones, and the page ignores two-finger drags.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in self?.syncPalette() }
     }
 
     private func saveNow() {
